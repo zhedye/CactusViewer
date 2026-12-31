@@ -102,6 +102,11 @@ int wmain(int argc, wchar_t **argv) {
 					DLOG_LOADER("Creating loader thread for first file in dropped directory");
 					Loader_Thread_Inputs *heap_inputs = create_loader_inputs(G->files[0].file.path, 0, &G->files[0], true);
 					CreateThread(NULL, 0, loader_thread, (LPVOID)heap_inputs, 0, NULL);
+				} else {
+					G->loading_dropped_file = false;
+					free(global_temp_path);
+					global_temp_path = nullptr;
+					push_alert("No supported images found in folder");
 				}
 			}
 			G->dropped_file = false;

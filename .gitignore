@@ -6,3 +6,4 @@ bin/*
 br.bat
 installer/*
 /installer
+.DS_Store

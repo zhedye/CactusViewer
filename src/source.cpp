@@ -2654,6 +2654,7 @@ static int scan_folder(wchar_t *path) {
         BasePath[len + 1] = 0;
         FileName = (wchar_t*)malloc(8 * sizeof(wchar_t));
         swprintf(FileName, 8, L"none");
+        G->current_file_index = 0;
 		result = SCAN_DIR;
 	} else {
 		remove_char(path, '/"');
@@ -2695,7 +2696,10 @@ static int scan_folder(wchar_t *path) {
 	}
     if (!is_valid_windows_path(BasePath))  {
         G->files.reset_count();
-		return SCAN_DIR;
+        free(BasePath);
+        free(FileName);
+        free(FullPath);
+        return SCAN_FAILED;
     }
 
     cf_dir_t dir;
@@ -2741,14 +2745,16 @@ static int scan_folder(wchar_t *path) {
     }
     cf_dir_close(&dir);
 
+    if (G->files.Count == 0)
+        result = SCAN_FAILED;
 	if (result == SCAN_FAILED)
 		goto cleanup;
 
     if (!G->sorting && G->settings_sort) {
         sort_data.FileName = (wchar_t*)malloc((wcslen(FileName) + 1) * sizeof(wchar_t));
         memcpy(sort_data.FileName, FileName,  (wcslen(FileName) + 1) * sizeof(wchar_t));
-        sort_data.path =     (wchar_t*)malloc((wcslen(FullPath) + 1) * sizeof(wchar_t));
-        memcpy(sort_data.path, FullPath,      (wcslen(FullPath) + 1) * sizeof(wchar_t));
+        // The sorter strips the last component and frees its own copy.
+        sort_data.path = _wcsdup(result == SCAN_DIR ? BasePath : FullPath);
         //CreateThread(NULL, 0, folder_sort_thread, (LPVOID)&sort_data, 0, NULL);
 		folder_sort_thread((LPVOID)&sort_data); // seems to be performant and not need to be multithreadded
 	} else {
@@ -2764,6 +2770,7 @@ static int scan_folder(wchar_t *path) {
 	cleanup:
     free(BasePath);
     free(FileName);
+    free(FullPath);
 
 	LeaveCriticalSection(&G->thumbs_mutex);
 
