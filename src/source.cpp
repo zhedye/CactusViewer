@@ -890,7 +890,7 @@ void calculate_histogram(unsigned char* data, u64 size) {
 	memset(G->histo_b, 0, 256 * sizeof(u64));
 	memset(G->histo_t, 0, 256 * sizeof(u64));
 	G->histo_max = 0;
-	for (int i = 0; i < size - 4; i+=4) {
+	for (int i = 0; i < size; i+=4) {
 		G->histo_r[data[i + 0]]++; G->histo_t[data[i + 0]]++;
 		G->histo_g[data[i + 1]]++; G->histo_t[data[i + 1]]++;
 		G->histo_b[data[i + 2]]++; G->histo_t[data[i + 2]]++;
