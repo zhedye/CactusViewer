@@ -101,8 +101,11 @@ static void debug_log_wstr(const char* category, const char* prefix, const wchar
         debug_log(category, "%s: (null)", prefix);
         return;
     }
-    char utf8_buf[1024];
-    WideCharToMultiByte(CP_UTF8, 0, wstr, -1, utf8_buf, sizeof(utf8_buf), NULL, NULL);
+    char utf8_buf[4096];
+    if (!WideCharToMultiByte(CP_UTF8, 0, wstr, -1, utf8_buf, sizeof(utf8_buf), NULL, NULL)) {
+        debug_log(category, "%s: (path conversion failed)", prefix);
+        return;
+    }
     debug_log(category, "%s: %s", prefix, utf8_buf);
 }
 

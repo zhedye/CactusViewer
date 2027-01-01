@@ -383,7 +383,7 @@ enum Alert_Type {
 
 struct Alert
 {
-    int timer;
+    ULONGLONG expires_at_ms = 0;
     char string[265];
 	Alert_Type type;
 };
@@ -399,7 +399,6 @@ struct Signals
     bool update_truescale = false;
     bool setting_applied = false;
 	bool update_scale_ui = false;
-	bool new_folder = false;
 	bool delete_current_image = false;
 };
 
@@ -433,7 +432,6 @@ struct File_Data
     float scale = 0;
 	bool scaled = false;
     int index;
-	bool thumb_loaded = false;
     
     // Metadata for sorting
     FILETIME modified_time;
@@ -501,7 +499,11 @@ struct UI_Theme {
 struct Pending_Thumb_Upload {
     BYTE* buffer;
     i32 index;
-    UINT thumb_dim;
+};
+
+struct Histogram {
+    u64 r[256], g[256], b[256], total[256];
+    u64 peak;
 };
 
 struct Global
@@ -519,11 +521,9 @@ struct Global
 
     bool keep_menu = false;
     bool loaded = false;
-    bool sorting = false;
     bool scanning_folder = false;
     bool pending_folder_scan = false;
     bool settings_applied = false;
-    bool unicode_font_loaded = false;
     bool imgui_in_frame = false;
     bool show_gui = false;
 	bool gui_disabled = false; //inter-frame value, not cross-frame! used by gui functions
@@ -616,10 +616,7 @@ struct Global
 	iv2 crop_a;
 	iv2 crop_b;
 
-	u64 histo_r[256]; 
-	u64 histo_g[256]; 
-	u64 histo_b[256]; 
-	u64 histo_t[256];
+    Histogram histogram;
 	
 	v2 p_histo_r[265];
 	v2 p_histo_g[265];
@@ -631,7 +628,6 @@ struct Global
 	bool draw_histo_b = 1;
 	bool draw_histo_t = 1;
 
-	u64 histo_max;
 	u64 histo_max_edit;
 	UI_Block* histo_block;
 

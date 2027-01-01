@@ -739,7 +739,7 @@ static void init_all() {
 	RGBAflags[1] = 1;
 	RGBAflags[2] = 1;
 	RGBAflags[3] = 1;
-	G->alert.timer = 0;
+    G->alert.expires_at_ms = 0;
 	G->settings_autoplayGIFs = true;
 	G->settings_movementmag = 2;
 	G->settings_shiftslowmag = 9;
@@ -757,7 +757,6 @@ static void init_all() {
 	G->graphics.main_image.has_exif = false;
 	G->graphics.main_image.orientation = 0;
 
-	G->graphics.thumbs = create_texture(0, 4000, 4000, false);
 
     G->paint_brush_color  = v4(0.8f, 0.2f, 0.2f, 1.0f);
     G->paint_brush_size   = 5.0f;
@@ -839,7 +838,8 @@ static void init_all() {
 
 static void push_alert(const char *string, Alert_Type type = Alert_Error) {
     snprintf(G->alert.string, sizeof(G->alert.string), "%s", string);
-    G->alert.timer = 1;
+    G->alert.expires_at_ms = GetTickCount64() + 5000;
+    G->force_loop = true; // The alert may be raised after this frame's UI was built.
     G->alert.type = type;
 
     // Always log alerts to debug file
@@ -855,24 +855,19 @@ static void push_alert(const char *string, Alert_Type type = Alert_Error) {
 };
 
 
-void calculate_histogram(unsigned char* data, u64 size) {
-	G->graphics.main_image.has_histo = false;
-    if (!G->settings_calculate_histograms || !data || !size || size % 4) return;
-	memset(G->histo_r, 0, 256 * sizeof(u64));
-	memset(G->histo_g, 0, 256 * sizeof(u64));
-	memset(G->histo_b, 0, 256 * sizeof(u64));
-	memset(G->histo_t, 0, 256 * sizeof(u64));
-	G->histo_max = 0;
+static Histogram calculate_histogram(const u8 *data, u64 size) {
+    Histogram result = {};
+    if (!data || size % 4) return result;
     for (u64 i = 0; i < size; i += 4) {
-		G->histo_r[data[i + 0]]++; G->histo_t[data[i + 0]]++;
-		G->histo_g[data[i + 1]]++; G->histo_t[data[i + 1]]++;
-		G->histo_b[data[i + 2]]++; G->histo_t[data[i + 2]]++;
-	}
-	for (int i = 0; i < 256; i++) {
-		G->histo_max = max(G->histo_max, G->histo_t[i]);
-	}
-	G->histo_max_edit = G->histo_max;
-	G->graphics.main_image.has_histo = true;
+        ++result.r[data[i]];
+        ++result.g[data[i + 1]];
+        ++result.b[data[i + 2]];
+    }
+    for (int i = 0; i < 256; ++i) {
+        result.total[i] = result.r[i] + result.g[i] + result.b[i];
+        result.peak = max(result.peak, result.total[i]);
+    }
+    return result;
 }
 
 #include "image_loader.cpp"
@@ -1180,7 +1175,6 @@ static int check_valid_extention(const wchar_t *EXT) {
 	else if (wcscmp(ext, L".erf")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".exif")  == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".fff")   == 0)   result = TYPE_MISC;
-	else if (wcscmp(ext, L".gif")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".heic")  == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".heics") == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".heif")  == 0)   result = TYPE_MISC;
@@ -1220,7 +1214,6 @@ static int check_valid_extention(const wchar_t *EXT) {
 	else if (wcscmp(ext, L".tif")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".tiff")  == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".wdp")   == 0)   result = TYPE_MISC;
-	else if (wcscmp(ext, L".webp")  == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".x3f")   == 0)   result = TYPE_MISC;
 
     return result;
@@ -1230,14 +1223,21 @@ static int check_valid_extention(const wchar_t *EXT) {
 static Sort_Order g_current_sort_order = Sort_Order_Name_Asc;
 
 static int natural_wcscmp(const wchar_t* a, const wchar_t* b) {
+    int padding_order = 0;
+    auto digit = [](wchar_t c) { return c >= L'0' && c <= L'9'; };
     while (*a && *b) {
-        if (iswdigit(*a) && iswdigit(*b)) {
-            wchar_t *end_a, *end_b;
-            long num_a = wcstol(a, &end_a, 10);
-            long num_b = wcstol(b, &end_b, 10);
-            if (num_a != num_b) return (num_a > num_b) ? 1 : -1;
-            a = end_a;
-            b = end_b;
+        if (digit(*a) && digit(*b)) {
+            const wchar_t *run_a = a, *run_b = b;
+            while (*a == L'0') ++a;
+            while (*b == L'0') ++b;
+            if (!padding_order && a - run_a != b - run_b)
+                padding_order = a - run_a < b - run_b ? -1 : 1;
+            const wchar_t *first_a = a, *first_b = b;
+            while (digit(*a)) ++a;
+            while (digit(*b)) ++b;
+            if (a - first_a != b - first_b) return a - first_a < b - first_b ? -1 : 1;
+            int order = wmemcmp(first_a, first_b, a - first_a);
+            if (order) return order < 0 ? -1 : 1;
         } else {
             wchar_t ca = towlower(*a);
             wchar_t cb = towlower(*b);
@@ -1246,7 +1246,7 @@ static int natural_wcscmp(const wchar_t* a, const wchar_t* b) {
             b++;
         }
     }
-    return (*a) ? 1 : ((*b) ? -1 : 0);
+    return *a ? 1 : (*b ? -1 : padding_order);
 }
 
 int cmp_files(const void* a, const void* b) {
@@ -1764,7 +1764,7 @@ void file_open_dialogue() {
     if (FAILED(com.status)) return;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL,
             IID_IFileOpenDialog, reinterpret_cast<void**>(&dialogue));
-	COMDLG_FILTERSPEC extensions[] = {  { L"Images", L"*.3fr;*.ari;*.arw;*.avci;*.avcs;*.avif;*.avifs;*.bay;*.bmp;*.cap;*.cr2;*.cr3;*.crw;*.cur;*.dcr;*.dcs;*.dds;*.dib;*.dng;*.drf;*.eip;*.erf;*.exif;*.fff;*.gif;*.heic;*.heics;*.heif;*.heifs;*.hif;*.ico;*.icon;*.iiq;*.jfif;*.jpe;*.jpeg;*.jpg;*.jxr;*.k25;*.kdc;*.mef;*.mos;*.mrw;*.nef;*.nrw;*.orf;*.ori;*.pef;*.png;*.ptx;*.pxn;*.raf;*.raw;*.rle;*.rw2;*.rwl;*.sr2;*.srf;*.srw;*.tif;*.tiff;*.wdp;*.webp;*.x3f" },
+	COMDLG_FILTERSPEC extensions[] = {  { L"Images", L"*.3fr;*.ari;*.arw;*.avci;*.avcs;*.avif;*.avifs;*.bay;*.bmp;*.cap;*.cr2;*.cr3;*.crw;*.cur;*.dcr;*.dcs;*.dds;*.dib;*.dng;*.drf;*.eip;*.erf;*.exif;*.fff;*.gif;*.heic;*.heics;*.heif;*.heifs;*.hif;*.ico;*.icon;*.iiq;*.jfif;*.jpe;*.jpeg;*.jpg;*.jxr;*.k25;*.kdc;*.mef;*.mos;*.mrw;*.nef;*.nrw;*.orf;*.ori;*.pef;*.png;*.ppm;*.ptx;*.pxn;*.raf;*.raw;*.rle;*.rw2;*.rwl;*.sr2;*.srf;*.srw;*.tif;*.tiff;*.wdp;*.webp;*.x3f" },
     };
 
 	if (dialogue == 0)
@@ -1888,6 +1888,7 @@ static void reset_image_edit() {
 }
 
 static void update_gui() {
+    if (!alert_timeout(GetTickCount64())) G->alert.expires_at_ms = 0;
 	UI_Context* ctx = G->ui;
 
 	bool disabled_prv = false;
@@ -1919,7 +1920,7 @@ static void update_gui() {
 		status_bar_height = 30;
 
 		UI_push_parent(ctx, status_bar);
-		if (G->alert.timer > 0) {
+		if (G->alert.expires_at_ms > GetTickCount64()) {
 			if (G->alert.type == Alert_Error)
 				UI_text(theme->text_error, G->ui_font, font_size_status, "Error: %s", G->alert.string);
 			else if (G->alert.type == Alert_Info)
@@ -2377,12 +2378,12 @@ static void update_gui() {
 						UI_get_current_parent(ctx)->style.layout.spacing = v2(5);
 						UI_Button_Style style = btn_default;
 						style.size = v2(75, 42);
-						UI_set_disabled_defer((G->files.Count == 0) || G->sorting || G->scanning_folder || !(G->current_file_index > 0)) {
+						UI_set_disabled_defer((G->files.Count == 0) || G->scanning_folder || !(G->current_file_index > 0)) {
 							if (UI_button(&style, "<< Prev")) {
 								send_signal(G->signals.prev_image);
 							}
 						}
-						UI_set_disabled_defer((G->files.Count == 0) || G->sorting || G->scanning_folder || !(G->current_file_index < G->files.Count - 1)) {
+						UI_set_disabled_defer((G->files.Count == 0) || G->scanning_folder || !(G->current_file_index < G->files.Count - 1)) {
 							if (UI_button(&style, "Next >>")) {
 								send_signal(G->signals.next_image);
 							}
@@ -2554,7 +2555,7 @@ static void update_gui() {
 				i32 thumb_dim = THUMBS_DIM;
 				UI_Block *thumbs_bar = UI_push_block(ctx);
 				thumbs_bar->style.size[axis_x] = { UI_Size_t::pixels, f32(WW), 1 };
-				thumbs_bar->style.size[axis_y] = { UI_Size_t::pixels, 50, 1 };
+				thumbs_bar->style.size[axis_y] = { UI_Size_t::pixels, f32(thumb_dim), 1 };
 				thumbs_bar->style.layout.axis = axis_x;
 				thumbs_bar->style.layout.align[axis_x] = align_center;
 				thumbs_bar->style.softness = 0;
@@ -2562,15 +2563,22 @@ static void update_gui() {
 				G->check_mouse_hashes.push_back(thumbs_bar->hash);
 				UI_push_parent_defer(ctx, thumbs_bar)
 				{
-					static f32 begin = 0;
-					f32 begin_should = WW / 2.f - thumb_dim / 2.f - G->current_file_index * thumb_dim + (thumb_dim / 2.f);
-					if (WW)
-						begin = UI_lerp_f32(begin, begin_should, 0.2);
-
-					int thumbs_that_fit = (WW / thumb_dim) + 2;
-					int start_index = G->current_file_index - (min(G->current_file_index, thumbs_that_fit / 2));
-					f32 offset_begin = begin + start_index * thumb_dim;
-					int end_index = min(start_index + thumbs_that_fit, G->files.Count);
+					// Animate only the local displacement. The first frame is already
+					// centered, and large file indexes never become pixel coordinates.
+					static int previous_index = 0;
+					static f32 displacement = 0;
+					int selected = int(G->current_file_index);
+					displacement += f32(selected - previous_index) * thumb_dim;
+					previous_index = selected;
+					if (!UI_find_block(ctx, thumbs_bar->hash, UI_PREVIOUS) ||
+						fabsf(displacement) > (f32(WW) - thumb_dim) * 0.5f || fabsf(displacement) <= 3.f)
+						displacement = 0;
+					else
+						displacement = UI_lerp_f32(displacement, 0.f, 0.2f);
+					int selected_x = (int(WW) - thumb_dim) / 2 + int(roundf(displacement));
+					int start_index = max(0, selected - max(0, selected_x / thumb_dim + 1));
+					int end_index = selected + min(G->files.Count - selected, (int(WW) - selected_x) / thumb_dim + 1);
+					int offset_begin = selected_x - (selected - start_index) * thumb_dim;
 
 					UI_Block *thumbs_scroll = UI_push_block(ctx);
 					thumbs_scroll->style.position[axis_x] = { UI_Position_t::absolute, f32(offset_begin) };
@@ -2599,16 +2607,6 @@ static void update_gui() {
 						}
 						UI_pop_hash(ctx);
 					}
-					UI_Block *selector = UI_push_block(ctx);
-					selector->flags |= UI_Block_Flags_draw_border;
-					selector->style.size[axis_x] = { UI_Size_t::pixels, (f32)thumb_dim, 1 };
-					selector->style.size[axis_y] = { UI_Size_t::pixels, (f32)thumb_dim, 1 };
-					selector->style.position[axis_x] = { UI_Position_t::absolute, (WW - thumb_dim) * 0.5f + 25.f };
-					selector->style.position[axis_y] = { UI_Position_t::percent_of_parent, 0 };
-					selector->style.border_size = 2;
-					selector->style.softness = 0;
-					selector->style.color[c_border] = theme->text_reg_light;
-					selector->depth_level += 5;
 				}
 			}
 		}
@@ -2959,7 +2957,9 @@ static void update_gui() {
 				UI_checkbox(&checkbox_default, &G->settings_always_show_gui, "Always show GUI");
 				UI_checkbox(&checkbox_default, &G->settings_dont_resize, "Don't resize window on image change");
 				UI_checkbox(&checkbox_default, &G->settings_calculate_histograms, "Calculate image histograms (relatively performance intensive on load)");
+                bool previews_before = G->settings_preview_thumbs;
 				UI_checkbox(&checkbox_default, &G->settings_preview_thumbs, "Show thumbnail bar of images in folder.");
+                if (previews_before != G->settings_preview_thumbs) G->force_loop = true;
 				UI_tooltip("Generates thumbnails for images in the folder (can be performance intensive with large folders and is limited to 25.600 images.)");
 				UI_checkbox(&checkbox_default, &G->settings_esc_to_quit, "Pressing ESC exits the application (when not in fullscreen)");
 
@@ -3175,7 +3175,6 @@ static void shuffle_folder() {
         int j = rand() % (i + 1);
         swap(File_Data, G->files[i], G->files[j]);
     }
-    for (int i = 0; i < G->files.Count; ++i) G->files[i].thumb_loaded = false;
     G->current_file_index = G->req_file_index = 0;
     G->signals.reload_file = true;
     start_thumbnails();
@@ -3184,11 +3183,6 @@ static void shuffle_folder() {
 static void update_logic() {
 	bool WantCaptureMouse = G->ui_want_capture_mouse;
 	bool fullscreen = is_fullscreen(hwnd);
-
-    if (G->alert.timer > 0)
-        G->alert.timer++;
-    if (G->alert.timer == 300)
-        G->alert.timer = 0;
 
     paint_update();
 
@@ -3508,22 +3502,15 @@ static void process_pending_thumb_uploads() {
 	for (u32 i = 0; i < G->pending_thumb_uploads.Count; i++) {
 		Pending_Thumb_Upload& upload = G->pending_thumb_uploads[i];
 
-		const UINT texture_size = 4000;
-		const UINT max_thumbnails_per_row = texture_size / upload.thumb_dim;
-
-		UINT start_x = (upload.index % max_thumbnails_per_row) * upload.thumb_dim;
-		UINT start_y = (upload.index / max_thumbnails_per_row) * upload.thumb_dim;
-		UINT end_x = start_x + upload.thumb_dim;
-		UINT end_y = start_y + upload.thumb_dim;
-		UINT stride = upload.thumb_dim * 4;
-		UINT bufferSize = stride * upload.thumb_dim;
-
-		D3D11_BOX dst_box = { start_x, start_y, 0, end_x, end_y, 1 };
-        if (upload.index < G->files.Count && end_x <= texture_size && end_y <= texture_size &&
-            G->graphics.thumbs.d3d_texture) {
+        if (upload.index >= 0 && upload.index < G->files.Count && G->graphics.thumbs.d3d_texture) {
+            UINT slot = upload.index % thumb_capacity;
+            UINT x = (slot % thumb_columns) * THUMBS_DIM;
+            UINT y = (slot / thumb_columns) * THUMBS_DIM;
+            D3D11_BOX dst_box = {x, y, 0, x + THUMBS_DIM, y + THUMBS_DIM, 1};
             G->graphics.device_ctx->UpdateSubresource(G->graphics.thumbs.d3d_texture, 0,
-                                                      &dst_box, upload.buffer, stride, bufferSize);
-            G->files[upload.index].thumb_loaded = true;
+                                                      &dst_box, upload.buffer, THUMBS_DIM * 4, 0);
+            thumbs.owner[slot] = upload.index + 1;
+            G->force_loop = true;
         }
 
 		free(upload.buffer);

@@ -3,7 +3,7 @@ char* UI_d3d11_shader_string = R"###(
 
 cbuffer Constants : register(b0) {
     float2 res : packoffset(c0); //frame resolution
-    float2 texture_size[MAX_TEXTURES] : packoffset(c1);
+    float4 texture_size[MAX_TEXTURES] : packoffset(c1);
 };
 
 #define    UI_Vertex_Flags_srgb      (1<<1)
@@ -104,11 +104,11 @@ PS_Input VSMain(uint rect_id : SV_INSTANCEID, uint vertex_id : SV_VertexID) {
     float2 current_texture_size = float2(1,1);
     switch (input.texture_id) {
         case -1: break;
-        case  0: current_texture_size = texture_size[0]; break;
-        case  1: current_texture_size = texture_size[1]; break;
-        case  2: current_texture_size = texture_size[2]; break;
-        case  3: current_texture_size = texture_size[3]; break;
-        case  4: current_texture_size = texture_size[4]; break;
+        case  0: current_texture_size = texture_size[0].xy; break;
+        case  1: current_texture_size = texture_size[1].xy; break;
+        case  2: current_texture_size = texture_size[2].xy; break;
+        case  3: current_texture_size = texture_size[3].xy; break;
+        case  4: current_texture_size = texture_size[4].xy; break;
     }
 
     // package output
@@ -122,13 +122,12 @@ PS_Input VSMain(uint rect_id : SV_INSTANCEID, uint vertex_id : SV_VertexID) {
 	output.thumb_draw = false;
 	if (input.flags & UI_Vertex_Flags_thumb && input.misc >= 0) {
 		int n = input.misc;
-		int dim = 50;
-		int texture_size = 4000;
-		int max_thumbnails_per_row = texture_size / dim;
+		int dim = int(texture_size[3].z);
+		int max_thumbnails_per_row = max(1, int(texture_size[3].x) / dim);
 		int start_x = (n % max_thumbnails_per_row) * dim;
 		int start_y = (n / max_thumbnails_per_row) * dim;
 		output.thumb_draw = true;
-		output.uv = (float2(start_x, start_y) + 0.5 * float2(dim, dim) + vertices[vertex_id] * 0.5 * float2(dim, dim)) / float2(texture_size, texture_size);
+		output.uv = (float2(start_x, start_y) + 0.5 * dim + vertices[vertex_id] * 0.5 * (dim - 1)) / texture_size[3].xy;
 	}
     output.color = input.colors[vertex_id];
 	output.flags = input.flags;
@@ -193,7 +192,9 @@ PS_Output PSMain(PS_Input input) {
                                   input.corner_radius);
 
     // map distance => a blend factor
-    float sdf_factor = 1.f - smoothstep(0, 2 * input.edge_softness, dist);
+    // Hard-edged gallery borders must not evaluate smoothstep with equal limits.
+    float sdf_factor = input.edge_softness > 0 ? 1.f - smoothstep(0, 2 * input.edge_softness, dist)
+                                              : 1.f - step(0, dist);
 
     float border_factor = 1.f;
     if(input.border_thickness != 0) {
@@ -214,7 +215,8 @@ PS_Output PSMain(PS_Input input) {
                                         interior_corner_radius);
 
         // map distance => factor
-        float inside_f = smoothstep(0, 2 * input.edge_softness, inside_d);
+        float inside_f = input.edge_softness > 0 ? smoothstep(0, 2 * input.edge_softness, inside_d)
+                                                : step(0, inside_d);
         border_factor = inside_f;
     }
 
@@ -223,10 +225,12 @@ PS_Output PSMain(PS_Input input) {
 	if (input.flags & UI_Vertex_Flags_thumb) {
 		if (input.thumb_draw)
 			sampled = textures[3].Sample(texture_sampler, input.uv);
-		else
+		else if (input.texture_id < 0)
 			sampled = float4(0, 0, 0, 0);
 		PS_Output output;
-		output.color = sampled.bgra * border_factor * sdf_factor + color * 0.3;
+		// Tint on hover without clipping bright detail or changing image alpha.
+		sampled.rgb = lerp(sampled.rgb, color.rgb, 0.2 * color.a);
+		output.color = sampled;
 		output.blend = output.color.aaaa;
 		return output;
 	}

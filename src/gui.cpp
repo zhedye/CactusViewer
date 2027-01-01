@@ -210,6 +210,8 @@ struct UI_Color4_Set {
 	UI_Color4 disabled;
 };
 
+static int thumbnail_slot(int index);
+
 struct UI_Button_Style {
 	UI_Color4_Set color_bg;
 	UI_Color4_Set color_inner;
@@ -265,7 +267,8 @@ bool UI_button(UI_Button_Style *style, char* name, ...) {
 	box->style.size[axis_x] = {UI_Size_t::sum_of_children, 0, 1};
 	box->style.size[axis_y] = {UI_Size_t::pixels, f32(style->font_size * 2), 1};
 	UI_Color4 color_background = box->style.color[c_background] = style->color_bg.base;
-	UI_Color4 color_inner_bg = inner_block->style.color[c_background] = style->color_bg.base;
+	UI_Color4 color_inner_bg = inner_block->style.color[c_background] =
+		style->thumb_button ? style->color_inner.base : style->color_bg.base;
 	box->style.layout.align[axis_x] = align_center;
 	box->style.layout.align[axis_y] = align_center;
 	if (style->dots)
@@ -281,14 +284,37 @@ bool UI_button(UI_Button_Style *style, char* name, ...) {
 	inner_block->hash = UI_hash_formatted(ctx, "%s__TEXT__", formatted_name);
 	UI_Color4 color_text;
 	if (style->thumb_button) {
-		inner_block->style.misc = -1;
-		if (G->files[style->thumb_index].thumb_loaded)
-			inner_block->style.misc = style->thumb_index;
+		inner_block->style.misc = thumbnail_slot(style->thumb_index);
 		inner_block->flags |= UI_Block_Flags_thumb | UI_Block_Flags_draw_background | UI_Block_Flags_hit_test;
 		inner_block->style.size[axis_x] = box->style.size[axis_x];
 		inner_block->style.size[axis_y] = box->style.size[axis_y];
 		inner_block->style.softness = 0;
 		box->style.softness = 0;
+		if (style->thumb_index == G->current_file_index) {
+			// A delayed or failed thumbnail decode must not hide the open image.
+			// Never borrow the previous image's texture during a file change.
+			const auto& image = G->graphics.main_image.texture;
+			if (inner_block->style.misc < 0 && G->loaded && image.srv) {
+				f32 side = min(image.size.x, image.size.y);
+				inner_block->flags |= UI_Block_Flags_draw_image;
+				inner_block->style.texture_handle = UI_THUMB_PREVIEW;
+				inner_block->style.texture_uv = (image.size - v2(side)) * 0.5f;
+				inner_block->style.texture_src_size = v2(side);
+			}
+			// Follow the actual tile, including while scrolling or waiting for pixels.
+			// Contrasting rings stay visible on both white and black images.
+			UI_Block *parent = inner_block;
+			for (int layer = 0; layer < 2; ++layer) {
+				UI_Block *ring = UI_push_block(ctx, parent);
+				ring->flags = UI_Block_Flags_draw_border;
+				ring->style.size[axis_x] = box->style.size[axis_x];
+				ring->style.size[axis_y] = box->style.size[axis_y];
+				ring->style.border_size = layer ? 2.f : 3.f;
+				ring->style.softness = 0;
+				ring->style.color[c_border] = UI_color4_sld_u32(layer ? 0xffffffff : 0x101010ff);
+				parent = ring;
+			}
+		}
 	} else {
 		inner_block->string = formatted_name;
 		inner_block->flags |= UI_Block_Flags_draw_text;
@@ -1721,7 +1747,7 @@ bool UI_histogram(UI_Histogram_Style *style, char* label) {
 					G->histo_max_edit *= 1 + G->keys.scroll_y_diff * 0.1 / (1 + G->settings_shiftslowmag * keypress(Key_Shift));
 					G->histo_max_edit = max(G->histo_max_edit, 5);
 					if (keyup(MouseR)) {
-						G->histo_max_edit = G->histo_max;
+						G->histo_max_edit = G->histogram.peak;
 					}
 				}
 			}
@@ -1729,10 +1755,10 @@ bool UI_histogram(UI_Histogram_Style *style, char* label) {
 
 			f32 height = 150 - 4;
 			for (int i = 0; i < 256; i++) {
-				G->p_histo_r[i] = v2(i, height - min(((f32)G->histo_r[i] / G->histo_max_edit) * height, height));
-				G->p_histo_g[i] = v2(i, height - min(((f32)G->histo_g[i] / G->histo_max_edit) * height, height));
-				G->p_histo_b[i] = v2(i, height - min(((f32)G->histo_b[i] / G->histo_max_edit) * height, height));
-				G->p_histo_t[i] = v2(i, height - min(((f32)G->histo_t[i] / G->histo_max_edit) * height, height));
+				G->p_histo_r[i] = v2(i, height - min(((f32)G->histogram.r[i] / G->histo_max_edit) * height, height));
+				G->p_histo_g[i] = v2(i, height - min(((f32)G->histogram.g[i] / G->histo_max_edit) * height, height));
+				G->p_histo_b[i] = v2(i, height - min(((f32)G->histogram.b[i] / G->histo_max_edit) * height, height));
+				G->p_histo_t[i] = v2(i, height - min(((f32)G->histogram.total[i] / G->histo_max_edit) * height, height));
 			}
 
 			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
@@ -1773,4 +1799,3 @@ bool UI_histogram(UI_Histogram_Style *style, char* label) {
 
 	return popup_open;
 }
-

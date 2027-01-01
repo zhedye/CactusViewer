@@ -2,6 +2,16 @@
 // workers. A completed handle is both a wakeup and an ownership boundary.
 using Microsoft::WRL::ComPtr;
 
+// File_Data keeps the normal absolute path for display, sorting and shell APIs.
+// Use extended syntax only at the filesystem boundary, after resolving "..".
+static std::wstring win32_read_path(std::wstring path) {
+    if (path.size() < MAX_PATH || path.compare(0, 4, L"\\\\?\\") == 0 ||
+        path.compare(0, 4, L"\\\\.\\") == 0) return path;
+    if (path.compare(0, 2, L"\\\\") == 0) return L"\\\\?\\UNC\\" + path.substr(2);
+    if (path[1] == L':' && path[2] == L'\\') return L"\\\\?\\" + path;
+    return path;
+}
+
 struct ComScope {
     HRESULT status = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     ~ComScope() { if (SUCCEEDED(status)) CoUninitialize(); }
@@ -34,6 +44,8 @@ struct ImageJob {
     std::wstring path;
     int type, max_dimension;
     bool read_exif;
+    bool want_histogram = false;
+    Histogram histogram = {};
     u8 *pixels = nullptr;
     int *delays = nullptr;
     int w = 0, h = 0, frames = 0;
@@ -151,10 +163,65 @@ static bool decode_ppm(ImageJob& job) {
     return true;
 }
 
+// Only one image job runs at a time. Cache original pixels' histograms, never
+// the user's adjustable graph scale. Bypass the cache for unverifiable files.
+struct FileVersion {
+    DWORD volume = 0;
+    u64 id = 0, size = 0;
+    LONGLONG written = 0, changed = 0;
+    bool operator==(const FileVersion& b) const {
+        return id && volume == b.volume && id == b.id && size == b.size &&
+               written == b.written && changed == b.changed;
+    }
+};
+
+static FileVersion file_version(const wchar_t *path) {
+    HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION info = {};
+    FILE_BASIC_INFO basic = {};
+    bool ok = GetFileInformationByHandle(h, &info) &&
+              GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic));
+    CloseHandle(h);
+    if (!ok || !basic.ChangeTime.QuadPart) return {};
+    return {info.dwVolumeSerialNumber, (u64(info.nFileIndexHigh) << 32) | info.nFileIndexLow,
+            (u64(info.nFileSizeHigh) << 32) | info.nFileSizeLow,
+            basic.LastWriteTime.QuadPart, basic.ChangeTime.QuadPart};
+}
+
+static bool load_histogram(ImageJob& job, const FileVersion& before) {
+    struct Entry {
+        FileVersion version;
+        int width, height, type;
+        u64 used;
+        Histogram bins;
+    };
+    static Entry cache[16] = {};
+    static u64 clock = 0;
+    bool stable = before.id && before == file_version(job.path.c_str());
+    Entry *victim = &cache[0];
+    if (stable) {
+        for (auto& item : cache) {
+            if (item.version == before && item.width == job.w && item.height == job.h && item.type == job.type) {
+                item.used = ++clock;
+                job.histogram = item.bins;
+                return true;
+            }
+            if (item.used < victim->used) victim = &item;
+        }
+    }
+    job.histogram = calculate_histogram(job.pixels, job.bytes());
+    if (stable) *victim = {before, job.w, job.h, job.type, ++clock, job.histogram};
+    return false;
+}
+
 static DWORD WINAPI loader_thread(void *data) {
     ImageJob& job = *(ImageJob*)data;
     bool ok = false;
     try {
+        FileVersion before = {};
+        if (job.want_histogram && job.type != TYPE_GIF) before = file_version(job.path.c_str());
         switch (job.type) {
         case TYPE_GIF:
             job.pixels = stbi_xload_file(job.path.c_str(), &job.w, &job.h, &job.frames, &job.delays);
@@ -165,6 +232,7 @@ static DWORD WINAPI loader_thread(void *data) {
         case TYPE_PPM: ok = decode_ppm(job); break;
         default: ok = decode_wic(job); break;
         }
+        if (ok && job.want_histogram && !job.frames) load_histogram(job, before);
     } catch (const std::exception&) {
         job.error = "Image decoding failed";
     }
@@ -196,14 +264,15 @@ static bool start_image_load(u32 index) {
     File_Data& file = G->files[index];
     G->current_file_index = index;
     G->loaded = false;
-    G->alert.timer = 0;
+    G->alert.expires_at_ms = 0;
     file.failed = false;
     file.loading = true;
     image_job.reset(new (std::nothrow) ImageJob);
     if (image_job) {
-        image_job->path = file.file.path;
+        image_job->path = win32_read_path(file.file.path);
         image_job->type = file.type;
         image_job->read_exif = G->settings_exif;
+        image_job->want_histogram = G->settings_calculate_histograms;
         image_job->max_dimension = G->graphics.MAX_GPU;
         debug_log_wstr("LOAD", "Starting image", file.file.path);
         if (start_worker(G->image_worker, loader_thread, image_job.get())) return true;
@@ -248,7 +317,11 @@ static void finish_image_load() {
         G->anim_play = G->settings_autoplayGIFs;
     } else {
         image.data = std::exchange(job->pixels, nullptr);
-        calculate_histogram(image.data, job->bytes());
+        if (G->settings_calculate_histograms && job->histogram.peak) {
+            G->histogram = job->histogram;
+            G->histo_max_edit = G->histogram.peak;
+            image.has_histo = true;
+        }
     }
     G->signals.init_step_2 = true;
     G->force_loop = true;

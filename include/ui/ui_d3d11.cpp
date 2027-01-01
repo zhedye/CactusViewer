@@ -117,6 +117,35 @@ static ID3DBlob * UI_d3d11_compile_file(const char *path,
 /**
  * @param UI_Context *ctx : the exisitng and already initialized context where this render backend should be added to.
  * **/
+static bool UI_reserve_vertices(UI_D3D11_Context *d, UINT required) {
+    if (required <= d->vertex_capacity) return true;
+    constexpr UINT limit = UINT_MAX / sizeof(UI_Vertex);
+    if (required > limit) return false;
+    UINT capacity = max(d->vertex_capacity, UINT(UI_INITIAL_VERTICES));
+    while (capacity < required) capacity = capacity > limit / 2 ? required : capacity * 2;
+    D3D11_BUFFER_DESC desc = {};
+    desc.ByteWidth = sizeof(UI_Vertex) * capacity;
+    desc.Usage = D3D11_USAGE_DYNAMIC;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    desc.StructureByteStride = sizeof(UI_Vertex);
+    D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+    view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    view.Buffer.NumElements = capacity;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+    if (FAILED(d->device->CreateBuffer(&desc, nullptr, &buffer)) ||
+        FAILED(d->device->CreateShaderResourceView(buffer.Get(), &view, &srv))) return false;
+    // Replace only after both allocations succeed.
+    if (d->vertex_SRV) d->vertex_SRV->Release();
+    if (d->vertex_buffer) d->vertex_buffer->Release();
+    d->vertex_buffer = buffer.Detach();
+    d->vertex_SRV = srv.Detach();
+    d->vertex_capacity = capacity;
+    return true;
+}
+
 void UI_d3d11_init(UI_Context *ctx, ID3D11Device1* device, ID3D11DeviceContext1* device_context) {
 
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
@@ -128,6 +157,8 @@ void UI_d3d11_init(UI_Context *ctx, ID3D11Device1* device, ID3D11DeviceContext1*
     d3d_ctx->device = device;
     d3d_ctx->device_ctx = device_context;
     ctx->backend = UI_Render_Backend_Type::D3D11;
+    // Borrowed from the viewer, not available for font allocations.
+    ctx->textures[UI_THUMB_ATLAS] = ctx->textures[UI_THUMB_PREVIEW] = true;
 
     // Get factory from device
     IDXGIDevice1* DXGIDevice = NULL;
@@ -162,20 +193,7 @@ void UI_d3d11_init(UI_Context *ctx, ID3D11Device1* device, ID3D11DeviceContext1*
     constant_buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     err(d3d_ctx->device->CreateBuffer(&constant_buffer_desc, nullptr, &d3d_ctx->constant_buffer));
 
-    D3D11_BUFFER_DESC vertex_buffer_desc = {};
-    vertex_buffer_desc.ByteWidth = sizeof(UI_Vertex) * UI_MAX_VERTICES; 
-    vertex_buffer_desc.Usage = D3D11_USAGE_DYNAMIC; 
-    vertex_buffer_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    vertex_buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    vertex_buffer_desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-    vertex_buffer_desc.StructureByteStride = sizeof(UI_Vertex);
-    err(d3d_ctx->device->CreateBuffer(&vertex_buffer_desc, nullptr, &d3d_ctx->vertex_buffer));
-
-    D3D11_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
-    SRVDesc.Format             = DXGI_FORMAT_UNKNOWN;
-    SRVDesc.ViewDimension      = D3D11_SRV_DIMENSION_BUFFER;
-    SRVDesc.Buffer.NumElements = UI_MAX_VERTICES;
-    err(d3d_ctx->device->CreateShaderResourceView(d3d_ctx->vertex_buffer, &SRVDesc, &d3d_ctx->vertex_SRV));
+    UI_reserve_vertices(d3d_ctx, UI_INITIAL_VERTICES);
 
     D3D11_BLEND_DESC blend_desc = {};
     blend_desc.AlphaToCoverageEnable = false;
@@ -248,15 +266,25 @@ void UI_d3d11_render(UI_Context *ctx) {
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
     UI_D3D11_Context *d3d_ctx = (UI_D3D11_Context *)ctx->backend_context;
     UI_assert(d3d_ctx != nullptr && "d3d11 UI context not initialized!");
-    if (ctx->vertices.count == 0 || ctx->vertices.count > UI_MAX_VERTICES) return;
+    if (!ctx->vertices.count) return;
+    if (!UI_reserve_vertices(d3d_ctx, ctx->vertices.count)) {
+        DLOG_ERROR("Could not allocate UI vertex buffer for %d vertices", ctx->vertices.count);
+        return;
+    }
 
-    UI_D3D11_Constants constants;
+    UI_D3D11_Constants constants = {};
     constants.resolution.x = ctx->viewport.x;
     constants.resolution.y = ctx->viewport.y;
     for (int i = 0; i < UI_MAX_TEXTURES; i++) {
         constants.texture_size[i].x = d3d_ctx->textures[i].size.x; 
         constants.texture_size[i].y = d3d_ctx->textures[i].size.y; 
     }
+    constants.texture_size[UI_THUMB_ATLAS].x = G->graphics.thumbs.size.x;
+    constants.texture_size[UI_THUMB_ATLAS].y = G->graphics.thumbs.size.y;
+    constants.texture_size[UI_THUMB_ATLAS].z = THUMBS_DIM;
+    const auto& preview = G->graphics.main_image.texture;
+    constants.texture_size[UI_THUMB_PREVIEW].x = preview.size.x;
+    constants.texture_size[UI_THUMB_PREVIEW].y = preview.size.y;
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(d3d_ctx->device_ctx->Map(d3d_ctx->constant_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
     memcpy(mapped.pData, &constants, sizeof(UI_D3D11_Constants));
@@ -297,8 +325,8 @@ void UI_d3d11_render(UI_Context *ctx) {
         texture_array[i] = d3d_ctx->textures[i].srv;
     }
 
-	// hack in but the API should be adjusted to better support things like this in the future:
-	texture_array[3] = G->graphics.thumbs.srv; 
+    texture_array[UI_THUMB_ATLAS] = G->graphics.thumbs.srv;
+    texture_array[UI_THUMB_PREVIEW] = G->settings_preview_thumbs && G->loaded ? preview.srv : nullptr;
 
     d3d_ctx->device_ctx->PSSetShaderResources(1, UI_MAX_TEXTURES, texture_array); 
     d3d_ctx->device_ctx->PSSetSamplers(0, 1, &d3d_ctx->sampler_state);
@@ -306,6 +334,10 @@ void UI_d3d11_render(UI_Context *ctx) {
 
     // draw `count` number of instances and 4 vertices per instance, using a triangle strip.
     d3d_ctx->device_ctx->DrawInstanced(4, ctx->vertices.count, 0, 0);
+    if (texture_array[UI_THUMB_PREVIEW]) {
+        ID3D11ShaderResourceView *empty = nullptr;
+        d3d_ctx->device_ctx->PSSetShaderResources(1 + UI_THUMB_PREVIEW, 1, &empty);
+    }
 }
 
 void UI_d3d11_create_texture(UI_Context *ctx, i32 handle, u8 *data, int w, int h) {
@@ -322,7 +354,8 @@ void UI_d3d11_create_texture(UI_Context *ctx, i32 handle, u8 *data, int w, int h
     texture_desc.ArraySize         = 1;
     texture_desc.Format            = DXGI_FORMAT_R8G8B8A8_UNORM;
     texture_desc.SampleDesc.Count  = 1;
-    texture_desc.Usage             = D3D11_USAGE_IMMUTABLE;
+    // Font textures receive additional glyph rectangles after creation.
+    texture_desc.Usage             = D3D11_USAGE_DEFAULT;
     texture_desc.BindFlags         = D3D11_BIND_SHADER_RESOURCE;
 
     D3D11_SUBRESOURCE_DATA texture_SRD = {};

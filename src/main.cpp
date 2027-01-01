@@ -52,11 +52,13 @@ int wmain(int argc, wchar_t **argv) {
         if (!Running) break;
         bool changing_file = busy_loading() || !pending_drop_path.empty();
         process_file_requests();
+        // Update slot ownership before building the UI that references those slots.
+        process_pending_thumb_uploads();
+        start_thumbnails();
         get_window_size();
 
         update_gui();
 		update_logic();
-		process_pending_thumb_uploads();
         render();
 
         // Do not change the selection while a worker owns a load request.
@@ -80,7 +82,6 @@ int wmain(int argc, wchar_t **argv) {
                         SetWindowTextW(hwnd, L"CactusViewer");
                     } else {
                         G->current_file_index = min(index, (u32)G->files.Count - 1);
-                        for (int i = 0; i < G->files.Count; ++i) G->files[i].thumb_loaded = false;
                         start_thumbnails();
                         start_image_load(G->current_file_index);
                     }

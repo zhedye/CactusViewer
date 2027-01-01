@@ -301,6 +301,12 @@ void run_loop(MSG *msg) {
 	}
 }
 
+static DWORD alert_timeout(ULONGLONG now) {
+    const auto deadline = G->alert.expires_at_ms;
+    if (!deadline) return INFINITE;
+    return deadline > now ? DWORD(deadline - now) : 0;
+}
+
 void wait_loop(MSG *msg) {
     // A worker handle becomes signaled only after all of its writes finish.
     HANDLE handles[4];
@@ -309,7 +315,7 @@ void wait_loop(MSG *msg) {
     if (G->scan_worker) handles[count++] = G->scan_worker;
     if (G->thumb_worker) handles[count++] = G->thumb_worker;
     if (G->thumb_ready) handles[count++] = G->thumb_ready;
-    MsgWaitForMultipleObjectsEx(count, handles, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    MsgWaitForMultipleObjectsEx(count, handles, alert_timeout(GetTickCount64()), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     run_loop(msg);
 }
 

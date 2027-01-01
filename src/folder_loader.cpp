@@ -1,8 +1,41 @@
 // Unity build: the UI owns G->files. The scanner builds a private list and
 // the thumbnail worker only borrows stable paths until stop_thumbnails().
-static constexpr int thumb_columns = 4000 / THUMBS_DIM;
+// File indexes are not texture coordinates. Each slot has exactly one owner;
+// adjacent windows reuse the overlapping slots without moving GPU pixels.
+static constexpr int thumb_columns = 16;
 static constexpr int thumb_capacity = thumb_columns * thumb_columns;
+static constexpr int thumb_side = thumb_columns * THUMBS_DIM;
 static std::atomic<bool> cancel_thumbnails(false);
+static struct ThumbnailCache {
+    int first = -1;
+    int retried = -1;
+    int owner[thumb_capacity] = {}; // index + 1; zero denotes an empty slot
+    int requests[thumb_capacity];   // immutable while the worker runs
+    int count = 0;
+} thumbs;
+
+static int thumbnail_slot(int index) {
+    if (index < 0 || index >= G->files.Count || !G->graphics.thumbs.srv) return -1;
+    int slot = index % thumb_capacity;
+    return thumbs.owner[slot] == index + 1 ? slot : -1;
+}
+
+static bool ensure_thumbnail_texture() {
+    Texture& atlas = G->graphics.thumbs;
+    if (atlas.srv) return true;
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = desc.Height = thumb_side;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> texture;
+    auto device = G->graphics.device;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture)) ||
+        FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, &atlas.srv))) return false;
+    atlas.d3d_texture = texture.Detach();
+    atlas.size = v2(thumb_side);
+    return true;
+}
 
 static BYTE *decode_thumbnail(IWICImagingFactory *factory, const wchar_t *path) {
     ComPtr<IWICBitmapDecoder> decoder;
@@ -42,16 +75,19 @@ static DWORD WINAPI thumbs_thread(void *param) {
     ComPtr<IWICImagingFactory> factory;
     if (FAILED(com.status) || FAILED(CoCreateInstance(CLSID_WICImagingFactory,
         nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return 1;
-    int count = min(G->files.Count, thumb_capacity);
-    int center = min((int)(uintptr_t)param, count - 1);
-    for (int step = 0; step < count * 2 && !cancel_thumbnails; ++step) {
-        int index = center + (step % 2 ? -(step + 1) / 2 : step / 2);
-        if (index < 0 || index >= count) continue;
-        BYTE *pixels = decode_thumbnail(factory.Get(), G->files[index].file.path);
+    for (int i = 0; i < thumbs.count && !cancel_thumbnails; ++i) {
+        int index = thumbs.requests[i];
+        const wchar_t *path = G->files[index].file.path;
+        BYTE *pixels = nullptr;
+        try {
+            if (wcslen(path) < MAX_PATH) pixels = decode_thumbnail(factory.Get(), path);
+            else pixels = decode_thumbnail(factory.Get(), win32_read_path(path).c_str());
+        } catch (const std::bad_alloc&) {
+            return 1;
+        }
         if (!pixels) continue;
         Pending_Thumb_Upload upload = {};
         upload.index = index;
-        upload.thumb_dim = THUMBS_DIM;
         upload.buffer = pixels;
         EnterCriticalSection(&G->thumb_upload_mutex);
         G->pending_thumb_uploads.push_back(upload);
@@ -67,10 +103,54 @@ static void stop_thumbnails() {
     for (int i = 0; i < G->pending_thumb_uploads.Count; ++i)
         free(G->pending_thumb_uploads[i].buffer);
     G->pending_thumb_uploads.reset_count();
+    thumbs = {};
 }
 
 static void start_thumbnails() {
-    if (!G->settings_preview_thumbs || !G->files.Count || G->thumb_worker) return;
+    if (!G->settings_preview_thumbs || !G->files.Count) {
+        if (G->thumb_worker) cancel_thumbnails = true;
+        else if (thumbs.first >= 0) stop_thumbnails();
+        if (G->graphics.thumbs.srv) {
+            memset(thumbs.owner, 0, sizeof(thumbs.owner));
+            ID3D11ShaderResourceView *empty = nullptr;
+            G->graphics.device_ctx->PSSetShaderResources(4, 1, &empty);
+            release_texture(G->graphics.thumbs);
+            G->graphics.thumbs.size = v2(0);
+        }
+        return;
+    }
+    if (!pending_drop_path.empty() || G->pending_folder_scan) return;
+    int center = (int)G->current_file_index;
+    int last_start = max(0, G->files.Count - thumb_capacity);
+    int first = min(last_start, max(0, center - thumb_capacity / 2));
+    // Recenter in batches rather than restarting on every arrow key.
+    if (thumbs.first >= 0 && abs(first - thumbs.first) < 32 && !cancel_thumbnails) {
+        // A transient read failure used to leave a hole forever in small folders.
+        // Retry only the open file, once per selection, after the worker is reaped
+        // and its uploads have been processed. Never spin on an unsupported codec.
+        if (thumbs.retried != center) thumbs.retried = -1;
+        if (!G->thumb_worker && thumbs.count && thumbs.retried < 0 && G->loaded &&
+            center >= 0 && center < G->files.Count && !G->files[center].failed &&
+            thumbnail_slot(center) < 0) {
+            thumbs.retried = center;
+            thumbs.requests[0] = center;
+            thumbs.count = 1;
+            if (!start_worker(G->thumb_worker, thumbs_thread, nullptr))
+                push_alert("Failed to retry thumbnail");
+        }
+        return;
+    }
+    if (G->thumb_worker) {
+        cancel_thumbnails = true;
+        return; // completion wakes the UI; never wait on a codec while navigating
+    }
+    thumbs.first = first;
+    thumbs.retried = -1;
+    cancel_thumbnails = false;
+    if (!ensure_thumbnail_texture()) {
+        push_alert("Failed to create thumbnail cache");
+        return;
+    }
     // Reserve before starting so the worker never allocates inside the lock.
     try {
         G->pending_thumb_uploads.reserve(min(G->files.Count, thumb_capacity));
@@ -78,8 +158,15 @@ static void start_thumbnails() {
         push_alert("Not enough memory for thumbnails");
         return;
     }
-    cancel_thumbnails = false;
-    start_worker(G->thumb_worker, thumbs_thread, (void*)(uintptr_t)G->current_file_index);
+    thumbs.count = 0;
+    int end = min(first + thumb_capacity, G->files.Count);
+    for (int step = 0; step < 2 * thumb_capacity; ++step) {
+        int index = center + (step % 2 ? -(step + 1) / 2 : step / 2);
+        if (index >= first && index < end && thumbnail_slot(index) < 0)
+            thumbs.requests[thumbs.count++] = index;
+    }
+    if (thumbs.count && !start_worker(G->thumb_worker, thumbs_thread, nullptr))
+        push_alert("Failed to start thumbnail loader");
 }
 
 static bool describe_image(const wchar_t *path, File_Data& file) {
@@ -104,6 +191,13 @@ static std::wstring absolute_path(const wchar_t *path) {
     if (!path || !*path) return {};
     DWORD n = GetFullPathNameW(path, array_size(full), full, nullptr);
     if (!n || n >= array_size(full)) return {};
+    // A shell launch can supply an 8.3 alias. The rescan reports the long
+    // name, so expand the alias before we use this path as a selection key.
+    if (wcschr(full, L'~')) {
+        wchar_t expanded[CUTE_FILES_MAX_PATH];
+        DWORD length = GetLongPathNameW(win32_read_path(full).c_str(), expanded, array_size(expanded));
+        if (length && length < array_size(expanded)) return std::wstring(expanded, length);
+    }
     return std::wstring(full, n);
 }
 
@@ -134,7 +228,7 @@ static DWORD WINAPI folder_scan_thread(void *param) {
         if (folder.back() != L'\\') folder += L'\\';
 
         WIN32_FIND_DATAW entry = {};
-        HANDLE search = FindFirstFileW((folder + L"*").c_str(), &entry);
+        HANDLE search = FindFirstFileW(win32_read_path(folder + L"*").c_str(), &entry);
         if (search == INVALID_HANDLE_VALUE) return 1;
         struct SearchGuard { HANDLE h; ~SearchGuard() { FindClose(h); } } guard{search};
         do {
@@ -229,9 +323,10 @@ static void process_file_requests() {
         pending_drop_path.clear();
         G->signals.next_image = G->signals.prev_image = G->signals.reload_file = false;
         G->signals.delete_current_image = false;
+        DWORD attributes = path.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(win32_read_path(path).c_str());
         if (path.empty()) {
             push_alert("Invalid or excessively long file path");
-        } else if (PathIsDirectoryW(path.c_str())) {
+        } else if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
             start_folder_scan(path.c_str(), true);
         } else {
             File_Data file = {};

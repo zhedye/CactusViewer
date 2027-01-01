@@ -68,12 +68,350 @@ static void drain() {
     CHECK(false);
 }
 
+static void test_sort_and_alerts() {
+    CHECK(natural_wcscmp(L"pic2147483648.png", L"pic2147483649.png") < 0);
+    CHECK(natural_wcscmp(L"pic99999999999999999999", L"pic100000000000000000000") < 0);
+    CHECK(natural_wcscmp(L"x0000002b99", L"x2b100") < 0);
+    CHECK(natural_wcscmp(L"x0", L"x000") < 0);
+    CHECK(natural_wcscmp(L"A20", L"a20") == 0);
+    CHECK(check_valid_extention(L".GiF") == TYPE_GIF);
+    CHECK(check_valid_extention(L".WeBp") == TYPE_WEBP);
+    CHECK(check_valid_extention(L".PPM") == TYPE_PPM);
+    ULONGLONG start = GetTickCount64();
+    push_alert("Test alert", Alert_Info);
+    ULONGLONG expires = G->alert.expires_at_ms;
+    CHECK(expires >= start + 5000 && expires <= GetTickCount64() + 5000);
+    for (int i = 0; i < 1000; ++i) CHECK(alert_timeout(expires - 100) == 100);
+    CHECK(alert_timeout(expires) == 0 && alert_timeout(expires + 1) == 0);
+    G->alert.expires_at_ms = 0;
+    CHECK(alert_timeout(expires) == INFINITE);
+    puts("PASS numeric sorting beyond 64 bits, extension dispatch, elapsed-time alert deadline");
+}
+
+static void test_ui_growth() {
+    auto ctx = G->ui;
+    auto font = G->ui_font;
+    auto backend = (UI_D3D11_Context*)ctx->backend_context;
+    UI_begin_frame(ctx, 16);
+    int cursor = 0;
+    CHECK(UI_next_codepoint("\xf0\x9f\x8c\xb5", 4, cursor) == 0x1f335 && cursor == 4);
+    cursor = 0;
+    CHECK(UI_next_codepoint("\xe4\xb8", 2, cursor) == 0xfffd && cursor == 2);
+    cursor = 0;
+    CHECK(UI_next_codepoint("\xed\xa0\x80", 3, cursor) == 0xfffd);
+    char label[] = u8"éΩЖ中";
+    v2 measured = UI_measure_text(ctx, font, 16, label);
+    size_t entries = font->glyphs->entries.size();
+    CHECK(measured.x > 0 && UI_measure_text_upto_pixels(ctx, font, 16, label, 1) == 2);
+    CHECK(UI_measure_text(ctx, font, 16, "#FF0080").x > 0);
+    v2 drawn = UI_push_text(ctx, font, UI_color4_sld_u32(0xffffffff), 16, v2(1), label, 0, 16);
+    CHECK(ctx->vertices.count == 4 && measured.x == drawn.x && font->glyphs->entries.size() == entries);
+    int index = 0;
+    CHECK(UI_font_size_exists(font, 16, &index));
+    auto glyph = UI_glyph(ctx, font, index, 0x00e9);
+    CHECK(glyph->y0 >= font->glyphs->first_row && glyph->x1 > glyph->x0);
+    bool cjk = font->glyphs->face_for(ctx->ft_lib, 0x4e2d) != nullptr;
+    if (cjk) {
+        glyph = UI_glyph(ctx, font, index, 0x4e2d);
+        CHECK(glyph->y0 >= font->glyphs->first_row && glyph->advance_x > 0);
+    }
+    auto atlas = backend->textures[font->texture_handle].texture;
+    bool ink = false;
+    for (int y = glyph->y0; !ink && y < glyph->y1; ++y)
+        for (int x = glyph->x0; !ink && x < glyph->x1; ++x)
+            ink = read_texture_pixel(atlas, iv2(x, y)).x > 0;
+    CHECK(ink);
+    font->glyphs->full = true;
+    UI_begin_frame(ctx, 16);
+    CHECK(font->glyphs->entries.empty());
+    CHECK(UI_measure_text(ctx, font, 16, label).x == measured.x);
+    UI_Vertex vertex = {};
+    vertex.texture_id = -1;
+    ctx->vertices.resize(25001, vertex);
+    UI_d3d11_render(ctx);
+    CHECK(backend->vertex_capacity >= 25001);
+    D3D11_BUFFER_DESC desc = {};
+    backend->vertex_buffer->GetDesc(&desc);
+    CHECK(desc.ByteWidth == backend->vertex_capacity * sizeof(UI_Vertex));
+    D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+    backend->vertex_SRV->GetDesc(&view);
+    CHECK(view.Buffer.NumElements == backend->vertex_capacity);
+    CHECK(!UI_reserve_vertices(backend, UINT_MAX) && backend->vertex_buffer);
+    ctx->vertices.reset_count();
+    printf("PASS UTF-8, glyph reuse and GPU readback (CJK font: %s), 25001 UI vertices\n", cjk ? "yes" : "unavailable");
+}
+
+static void test_histogram_cache() {
+    ImageJob job = {};
+    job.path = L"histogram.ppm";
+    job.type = TYPE_PPM;
+    job.max_dimension = 1024;
+    const char first[] = "P6\n1 1\n255\n\x01\x02\x03";
+    const char changed[] = "P6\n# updated\n1 1\n255\n\x09\x08\x07";
+    fixture(job.path.c_str(), first, sizeof(first) - 1);
+    auto version = file_version(job.path.c_str());
+    CHECK(decode_ppm(job));
+    CHECK(!load_histogram(job, version) && job.histogram.r[1] == 1);
+    job.histogram = {};
+    CHECK(load_histogram(job, version) && job.histogram.r[1] == 1);
+    fixture(job.path.c_str(), changed, sizeof(changed) - 1);
+    free(job.pixels);
+    job.pixels = nullptr;
+    CHECK(decode_ppm(job));
+    CHECK(!load_histogram(job, file_version(job.path.c_str())) && job.histogram.r[9] == 1);
+    CHECK(!load_histogram(job, version)); // file changed during the read
+    CHECK(DeleteFileW(job.path.c_str()));
+    puts("PASS histogram cache hit, replacement and concurrent-change invalidation");
+}
+
+static void click_gallery_tile(int index) {
+    G->show_gui = true;
+    auto frame = []() {
+        UI_begin_frame(G->ui, 16);
+        UI_check_mouse();
+        update_gui();
+        UI_end_frame(G->ui);
+    };
+    // Wait until the preceding selection has finished scrolling.
+    for (int i = 0; i < 24; ++i) frame();
+    auto blocks = UI_get_current_frame_buffer(G->ui);
+    UI_Block *tile = nullptr;
+    int n = 0;
+    for (int i = 0; i < blocks->count; ++i) {
+        auto& b = (*blocks)[i];
+        if ((b.flags & UI_Block_Flags_thumb) && n++ == index) tile = &b;
+    }
+    CHECK(tile && tile->style.misc == thumbnail_slot(index));
+    G->keys.Mouse = tile->position + tile->size * 0.5f;
+    frame();
+    G->keys.K[MouseL].dn = G->keys.K[MouseL].on = true;
+    frame();
+    G->keys.K[MouseL].dn = G->keys.K[MouseL].on = false;
+    G->keys.K[MouseL].up = true;
+    frame();
+    CHECK(G->signals.reload_file && G->req_file_index == index);
+    G->signals.reload_file = false;
+    G->keys.K[MouseL].up = false;
+    G->keys.Mouse = v2(0);
+    G->mouse_dn_hash = 0;
+    CHECK(start_image_load(G->req_file_index));
+    drain();
+    CHECK(G->current_file_index == index);
+}
+
+static void test_long_gallery_path() {
+    std::wstring unc = L"\\\\server\\share\\" + std::wstring(247, L'a') + L".png";
+    CHECK(win32_read_path(unc) == L"\\\\?\\UNC\\" + unc.substr(2));
+    CHECK(win32_read_path(win32_read_path(unc)) == win32_read_path(unc));
+    CHECK(win32_read_path(L"C:\\image.png") == L"C:\\image.png");
+    // Optional read-only reproduction against an existing folder. Otherwise
+    // create a valid component shorter than 255 with a path longer than MAX_PATH.
+    auto folder = _wgetenv(L"CACTUS_TEST_GALLERY");
+    std::wstring root = folder ? folder : absolute_path(L"long-gallery");
+    std::wstring generated = root + L"\\" + std::wstring(241, L'z') + L".png";
+    if (!folder) {
+        CHECK(CreateDirectoryW(root.c_str(), nullptr));
+        CHECK(CopyFileW(L"images\\file2.png", (root + L"\\a.png").c_str(), TRUE));
+        CHECK(CopyFileW(L"images\\file2.png", (L"\\\\?\\" + generated).c_str(), TRUE));
+    }
+    drop(root.c_str());
+    drain();
+    process_pending_thumb_uploads();
+    int target = -1;
+    for (int i = 0; i < G->files.Count; ++i)
+        if (wcslen(G->files[i].file.path) >= MAX_PATH && !_wcsicmp(G->files[i].file.ext, L".png"))
+            target = i;
+    CHECK(G->files.Count >= 2 && target >= 0);
+    int count = G->files.Count;
+    int other = target == 0 ? 1 : target - 1;
+    CHECK(thumbnail_slot(target) >= 0);
+    std::wstring path = G->files[target].file.path;
+    for (int index : {target, other, target}) {
+        click_gallery_tile(index);
+        CHECK(!G->files[index].failed && G->graphics.main_image.texture.srv);
+        CHECK(thumbnail_slot(index) >= 0);
+    }
+    auto direct_open = [&](const wchar_t *name) {
+        drop(name);
+        drain();
+        process_pending_thumb_uploads();
+        CHECK(G->files.Count == count && G->current_file_index == target);
+        CHECK(!G->files[target].failed && thumbnail_slot(target) >= 0);
+        click_gallery_tile(other);
+        click_gallery_tile(target);
+        CHECK(!G->files[target].failed && G->graphics.main_image.texture.srv);
+    };
+    direct_open(path.c_str());
+    wchar_t short_name[CUTE_FILES_MAX_PATH];
+    DWORD length = GetShortPathNameW(win32_read_path(path).c_str(), short_name, array_size(short_name));
+    if (length && length < MAX_PATH && wcsstr(short_name, L"~")) {
+        // Exercise the ordinary DOS alias that the shell can supply.
+        bool prefixed_drive = length > 6 && !wcsncmp(short_name, L"\\\\?\\", 4) && short_name[5] == L':';
+        direct_open(short_name + (prefixed_drive ? 4 : 0));
+        puts("PASS short alias resolves to the same long gallery entry");
+    }
+    G->show_gui = false;
+    UI_begin_frame(G->ui, 16);
+    UI_end_frame(G->ui);
+    stop_thumbnails();
+    G->files.reset_count();
+    G->current_file_index = 0;
+    if (!folder) {
+        CHECK(DeleteFileW((L"\\\\?\\" + generated).c_str()));
+        CHECK(DeleteFileW((root + L"\\a.png").c_str()) && RemoveDirectoryW(root.c_str()));
+    }
+    puts("PASS folder-first long PNG thumbnail, gallery clicks, reselection and direct open");
+}
+
+static void test_gallery_preview() {
+    CHECK(CreateDirectoryA("gallery", nullptr));
+    const char *neighbors[] = {"gallery\\a.png", "gallery\\b.png", "gallery\\x.png", "gallery\\y.png"};
+    for (auto name : neighbors) CHECK(CopyFileA("images\\file2.png", name, TRUE));
+    const char *sample = "gallery\\SCREEN-1.PNG";
+    if (auto path = _wgetenv(L"CACTUS_TEST_PREVIEW_PNG")) {
+        CHECK(CopyFileW(path, L"gallery\\SCREEN-1.PNG", TRUE));
+    } else {
+        std::vector<u8> rgba(296 * 217 * 4, 255);
+        for (int y = 0; y < 217; ++y)
+            for (int x = 0; x < 296; ++x)
+                if (y % 20 < 5) memset(&rgba[4 * (296 * y + x)], 48, 3);
+        CHECK(stbi_write_png(sample, 296, 217, 4, rgba.data(), 296 * 4));
+    }
+    drop(L"gallery\\SCREEN-1.PNG");
+    drain();
+    CHECK(G->files.Count == 5 && G->current_file_index == 2 && !G->files[2].failed);
+    auto& gfx = G->graphics;
+    G->show_gui = true;
+    auto draw = [&]() {
+        UI_begin_frame(G->ui, 16);
+        UI_check_mouse();
+        update_gui();
+        UI_end_frame(G->ui);
+        gfx.device_ctx->OMSetRenderTargets(1, &gfx.frame_buffer_view, nullptr);
+        UI_render(G->ui);
+        auto blocks = UI_get_current_frame_buffer(G->ui);
+        UI_Block *selected = nullptr;
+        int tiles = 0;
+        for (int i = 0; i < blocks->count; ++i) {
+            auto& b = (*blocks)[i];
+            if (!(b.flags & UI_Block_Flags_thumb)) continue;
+            CHECK(b.style.misc == thumbnail_slot(tiles));
+            if (tiles++ == G->current_file_index) selected = &b;
+            else CHECK(!b.first && !(b.flags & UI_Block_Flags_draw_image));
+        }
+        CHECK(tiles == 5 && selected && selected->first);
+        CHECK(bool(selected->flags & UI_Block_Flags_draw_image) == (selected->style.misc < 0 && G->loaded));
+        int x = int(selected->position.x), y = int(selected->position.y);
+        CHECK(read_texture_pixel(gfx.frame_buffer, iv2(x, y + 25)).y > 0.95f);
+        CHECK(read_texture_pixel(gfx.frame_buffer, iv2(x + 2, y + 25)).y < 0.1f);
+        return iv2(x + 25, y + 25);
+    };
+    // A bright PNG with fine dark detail must not turn into a blank tile.
+    auto check_detail = [&](iv2 center, float threshold) {
+        float darkest = 1, brightest = 0;
+        for (int y = -20; y <= 20; ++y) {
+            float green = read_texture_pixel(gfx.frame_buffer, iv2(center.x, center.y + y)).y;
+            darkest = min(darkest, green);
+            brightest = max(brightest, green);
+        }
+        CHECK(brightest > threshold && brightest - darkest > 0.10f);
+    };
+    CHECK(thumbnail_slot(2) < 0);
+    iv2 center = draw(); // Hold back the worker upload to exercise the fallback.
+    CHECK(center.x == WW / 2);
+    check_detail(center, 0.90f);
+    // Simulate a missed thumbnail even though the full image decoded.
+    for (int i = 0; i < G->pending_thumb_uploads.Count; ++i) {
+        auto& upload = G->pending_thumb_uploads[i];
+        if (upload.index == 2) upload.index = -1;
+    }
+    process_pending_thumb_uploads();
+    CHECK(thumbnail_slot(2) < 0);
+    start_thumbnails();
+    CHECK(thumbs.count == 1 && thumbs.requests[0] == 2 && reap_worker(G->thumb_worker, 15000));
+    start_thumbnails();
+    CHECK(!G->thumb_worker); // Still missing: no unbounded retry loop.
+    process_pending_thumb_uploads();
+    for (int i = 0; i < 5; ++i) CHECK(thumbnail_slot(i) == i);
+    check_detail(draw(), 0.90f);
+    G->keys.Mouse = v2(center.x, center.y);
+    for (int i = 0; i < 20; ++i) draw();
+    check_detail(draw(), 0.80f);
+    // Click the next tile, then test both ends and return during animation.
+    G->keys.Mouse.x += THUMBS_DIM;
+    draw();
+    G->keys.K[MouseL].dn = G->keys.K[MouseL].on = true;
+    draw();
+    G->keys.K[MouseL].dn = G->keys.K[MouseL].on = false;
+    G->keys.K[MouseL].up = true;
+    draw();
+    CHECK(G->signals.reload_file && G->req_file_index == 3);
+    G->signals.reload_file = false;
+    G->keys.K[MouseL].up = false;
+    G->keys.Mouse = v2(0);
+    G->mouse_dn_hash = 0;
+    for (int index : {3, 4, 0, 2}) {
+        CHECK(start_image_load(index));
+        draw();
+        drain();
+        draw();
+    }
+    for (int i = 0; i < 25; ++i) draw();
+    CHECK(draw().x == WW / 2);
+    check_detail(draw(), 0.90f);
+    stop_thumbnails();
+    G->files.reset_count();
+    G->current_file_index = 0;
+    G->show_gui = false;
+    for (auto name : neighbors) CHECK(DeleteFileA(name));
+    CHECK(DeleteFileA(sample) && RemoveDirectoryA("gallery"));
+    puts("PASS five-file gallery: bright PNG, fallback, bounded retry, hover, click and moving selection border");
+}
+
+static void test_thumbnail_window() {
+    // Real WIC decoding and GPU uploads, with an in-memory list instead of
+    // creating thousands of copies of a test file on the user's disk.
+    File_Data file = {};
+    CHECK(describe_image(absolute_path(L"images\\file2.png").c_str(), file));
+    G->files.resize(6700, file);
+    G->settings_preview_thumbs = false;
+    start_thumbnails();
+    CHECK(!G->graphics.thumbs.srv && !G->thumb_worker);
+    G->settings_preview_thumbs = true;
+    auto move_to = [](int selected) {
+        G->current_file_index = selected;
+        start_thumbnails();
+        CHECK(reap_worker(G->thumb_worker, 15000));
+        process_pending_thumb_uploads();
+        CHECK(thumbnail_slot(selected) == selected % thumb_capacity);
+    };
+    move_to(0);
+    CHECK(G->graphics.thumbs.size.x == thumb_side && thumbs.count == thumb_capacity);
+    move_to(6400);
+    CHECK(thumbnail_slot(0) == -1);
+    move_to(6432);
+    CHECK(thumbs.count == 32 && thumbnail_slot(6400) >= 0);
+    move_to(6699);
+    CHECK(thumbnail_slot(6400) == -1);
+    move_to(0);
+    G->settings_preview_thumbs = false;
+    start_thumbnails();
+    CHECK(!G->graphics.thumbs.d3d_texture && thumbnail_slot(0) == -1);
+    G->settings_preview_thumbs = true;
+    move_to(6699);
+    G->files.reset_count();
+    G->current_file_index = 0;
+    start_thumbnails();
+    CHECK(!G->graphics.thumbs.srv);
+    puts("PASS 6700-entry sliding thumbnail window, cache reuse, eviction, disable and re-enable");
+}
+
 static void cycle() {
     drop(L"images\\file2.png");
     drain();
     CHECK(G->files.Count == 2 && G->pending_thumb_uploads.Count == 2);
     process_pending_thumb_uploads();
-    CHECK(G->files[0].thumb_loaded && G->files[1].thumb_loaded);
+    CHECK(thumbnail_slot(0) == 0 && thumbnail_slot(1) == 1);
     CHECK(G->graphics.paint_canvas_uav && G->graphics.paint_canvas_preview_srv);
     CHECK(start_image_load(1 - G->current_file_index));
     drain();
@@ -123,8 +461,11 @@ int main() {
     CHECK(strlen(UI_sprintf(&G->ui->strings, "%0*d", capacity, 0)) == capacity);
     CHECK(G->ui->strings.capacity > capacity);
     puts("PASS UI text arena, label reassignment, unsupported characters, font handling");
-    G->graphics.thumbs = create_texture(nullptr, THUMBS_DIM * 2, THUMBS_DIM, false);
-    CHECK(G->graphics.thumbs.srv);
+    CHECK(!G->graphics.thumbs.srv);
+
+    test_sort_and_alerts();
+    test_ui_growth();
+    test_histogram_cache();
 
     const char config[] = R"({"bg_color":[1],"settings_selected_theme":100,"settings_resetzoom":-1,"settings_copy_color_enclose_type":99})";
     fixture(L"config.json", config, sizeof(config) - 1);
@@ -139,11 +480,14 @@ int main() {
     G->settings_sort = true;
     G->settings_sort_filepilot = false;
     unsigned char pixel[] = {23, 37, 44, 255};
-    calculate_histogram(pixel, 4);
-    CHECK(G->histo_r[23] == 1 && G->histo_g[37] == 1 && G->histo_b[44] == 1 && !G->histo_t[255]);
+    G->histogram = calculate_histogram(pixel, 4);
+    CHECK(G->histogram.r[23] == 1 && G->histogram.g[37] == 1 && G->histogram.b[44] == 1 && !G->histogram.total[255]);
     CHECK(CreateDirectoryA("images", nullptr) && CreateDirectoryA("empty", nullptr));
     CHECK(stbi_write_png("images\\file10.png", 1, 1, 4, pixel, 4));
     CHECK(stbi_write_png("images\\file2.png", 1, 1, 4, pixel, 4));
+    test_long_gallery_path();
+    test_gallery_preview();
+    test_thumbnail_window();
     drop(L"images");
     drain();
     CHECK(G->files.Count == 2 && !wcscmp(G->files[0].file.name, L"file2.png"));
@@ -169,7 +513,7 @@ int main() {
     drop(L"whitespace.ppm");
     drain();
     CHECK(!wcscmp(G->files[G->current_file_index].file.name, L"whitespace.ppm"));
-    CHECK(G->histo_r[32] && G->histo_g[9] && G->histo_b[10]);
+    CHECK(G->histogram.r[32] && G->histogram.g[9] && G->histogram.b[10]);
     for (auto path : {L"short.ppm", L"bad.png", L"bad.gif"}) {
         drop(path);
         drain();
@@ -197,7 +541,7 @@ int main() {
     webp_fixtures();
     drop(L"static.webp");
     drain();
-    CHECK(!G->anim_frames && G->graphics.main_image.texture.srv && G->histo_r[255] == 1);
+    CHECK(!G->anim_frames && G->graphics.main_image.texture.srv && G->histogram.r[255] == 1);
     drop(L"animated.webp");
     drain();
     CHECK(G->anim_frames == 2 && G->anim_frame_delays[0] == 50 && G->anim_frame_delays[1] == 60);

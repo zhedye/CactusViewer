@@ -14,8 +14,10 @@
 #include <freetype/ftlcdfil.h>
 #include FT_FREETYPE_H
 
-#define UI_MAX_VERTICES 10000
+#define UI_INITIAL_VERTICES 10000
 #define UI_MAX_TEXTURES 5
+#define UI_THUMB_ATLAS 3
+#define UI_THUMB_PREVIEW 4
 
 #define THUMBS_DIM 50
 
@@ -60,6 +62,7 @@ struct UI_Font_Glyph_Info {
 };
 
 struct UI_Font {
+    struct UI_GlyphCache *glyphs;
     i32                 texture_handle;
     int                 *sizes;
     int                 *true_sizes;

@@ -36,6 +36,7 @@ struct UI_D3D11_Context {
 
     ID3D11Buffer*               constant_buffer;
     ID3D11Buffer*               vertex_buffer;
+    UINT                        vertex_capacity;
     ID3D11ShaderResourceView*   vertex_SRV;
 
     UI_D3D11_Texture            textures[UI_MAX_TEXTURES];

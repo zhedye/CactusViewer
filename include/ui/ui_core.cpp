@@ -266,7 +266,7 @@ i32 UI_create_texture(UI_Context *ctx, u8 *data, int w, int h) {
     }
     // if we don't have a free slot, return -1 (error)
     if (handle == -1) {
-        printf("UI Error: A maximum of 5 textures can be created for the UI context!\n");
+        printf("UI Error: No free texture slots in the UI context!\n");
         return handle;
     }
 
@@ -279,14 +279,19 @@ i32 UI_create_texture(UI_Context *ctx, u8 *data, int w, int h) {
     return handle;
 }
 
+#include "ui_glyphs.cpp"
+
 UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_size, int ASCII_start, int ASCII_end, int *sizes, int sizes_count)
 {
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
     UI_assert(ctx->backend != UI_Render_Backend_Type::None && "No render backend is initialized!");
 
-    FT_Face face = nullptr;
-    if (FT_New_Memory_Face(ctx->ft_lib, data, file_size, 0, &face)) return nullptr;
+    std::unique_ptr<UI_GlyphCache> glyphs(new UI_GlyphCache);
+    // FreeType borrows the font data; the caller releases its copy on return.
+    glyphs->bytes.assign(data, data + file_size);
+    if (FT_New_Memory_Face(ctx->ft_lib, glyphs->bytes.data(), file_size, 0, &glyphs->primary)) return nullptr;
+    FT_Face face = glyphs->primary;
     UI_Font newfont = {0};
     ctx->fonts.push_back(newfont);
     UI_Font *font = &ctx->fonts.back();
@@ -301,7 +306,6 @@ UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_s
         free(font->true_sizes);
         free(font->char_info);
         ctx->fonts.pop_back();
-        FT_Done_Face(face);
         return nullptr;
     };
     if (!font->sizes || !font->true_sizes) return fail_font();
@@ -363,7 +367,7 @@ UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_s
 
             int char_h = (face->glyph->metrics.horiBearingY) >> 6;
             font->true_sizes[size_index] = max(font->true_sizes[size_index], char_h);
-            max_height_row = max(max_height_row, char_h);
+            max_height_row = max(max_height_row, (int)bitmap->rows + 1);
 
 		    pen_x += bitmap->width / 3 + 1;
         }
@@ -385,7 +389,9 @@ UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_s
     font->texture_handle = UI_create_texture(ctx, pixels_RGBA, w, h);
     free(pixels_RGB);
     free(pixels_RGBA);
-    FT_Done_Face(face);
+    if (font->texture_handle < 0) return fail_font();
+    glyphs->first_row = glyphs->y = pen_y + max_height_row + 1;
+    font->glyphs = glyphs.release();
     return font;
 }
 
@@ -476,82 +482,29 @@ UI_Block_Data UI_find_else_allocate_data(UI_Context *ctx, u32 hash, size_t size,
 //	block->data.block_key = 0;
 //}
 
-static int UI_glyph_index(const UI_Font *font, unsigned char code) {
-    int index = int(code) - font->first;
-    if (index >= 0 && index < font->char_count) return index;
-    int fallback = '?' - font->first;
-    return fallback >= 0 && fallback < font->char_count ? fallback : 0;
-}
-
-int UI_measure_text_upto_pixels(UI_Context *ctx, UI_Font *font, u16 size, char *buff, i16 up_to, i16 length = -1) {
-    UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
-    UI_assert(ctx->initialized && "UI context wasn't initialized!");
-    UI_assert(font != nullptr && "UI_Font *font is a null pointer!");
-    if (length == 0) return 0;
-
-    int size_index = 0;
-    assert(UI_font_size_exists(font, size, &size_index) && "Requested font size is not initialized!");
-
-    int w = 0;
-    int h = 0;
-    int y0 = 0;
-    int y1 = 0;
-    if (length < 0)
-        length = strlen(buff);
-    size_t offset = font->char_count * size_index;
+static int UI_measure_run(UI_Context *ctx, UI_Font *font, int size_index, const char *text,
+                          int length, int limit, int& width) {
+    if (length < 0) length = (int)strlen(text);
     int i = 0;
-    for (i = 0; i < length; i++) {
-        if (w >= up_to) break;
-        if (buff[i] == '#') break;
-        UI_Font_Glyph_Info* target_char = &font->char_info[offset + UI_glyph_index(font, buff[i])];
-        int local_y1 = target_char->y_off;
-        int local_y0 = local_y1 - abs(target_char->y1 - target_char->y0);
-        UI_assert(local_y0 <= local_y1);
-        y0 = min(y0, local_y0);
-        y1 = max(y1, local_y1);
-        // h = max(h, target_char->ybearing);
-
-        w += target_char->advance_x;
+    width = 0;
+    while (i < length && text[i] && width < limit) {
+        u32 code = UI_next_codepoint(text, length, i);
+        width += UI_glyph(ctx, font, size_index, code)->advance_x;
     }
-    h =  font->true_sizes[size_index];
-    // h = y1 - y0;
-    UI_assert(h >= 0);
     return i;
 }
 
+int UI_measure_text_upto_pixels(UI_Context *ctx, UI_Font *font, u16 size, char *buff, i16 up_to, i16 length = -1) {
+    int index = 0, width;
+    if (!UI_font_size_exists(font, size, &index)) return 0;
+    return UI_measure_run(ctx, font, index, buff, length, up_to, width);
+}
+
 v2 UI_measure_text(UI_Context *ctx, UI_Font *font, u16 size, char *buff, i16 length = -1) {
-    UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
-    UI_assert(ctx->initialized && "UI context wasn't initialized!");
-    UI_assert(font != nullptr && "UI_Font *font is a null pointer!");
-    if (length == 0) return v2(0);
-
-    int size_index = 0;
-    assert(UI_font_size_exists(font, size, &size_index) && "Requested font size is not initialized!");
-
-    int w = 0;
-    int h = 0;
-    int y0 = 0;
-    int y1 = 0;
-    if (length < 0)
-        length = strlen(buff);
-    size_t offset = font->char_count * size_index;
-    for (int i = 0; i < length; i++) {
-        if (buff[i] == '#') break;
-        if (buff[i] == 0) break;
-        UI_Font_Glyph_Info* target_char = &font->char_info[offset + UI_glyph_index(font, buff[i])];
-        int local_y1 = target_char->y_off;
-        int local_y0 = local_y1 - abs(target_char->y1 - target_char->y0);
-        UI_assert(local_y0 <= local_y1);
-        y0 = min(y0, local_y0);
-        y1 = max(y1, local_y1);
-        // h = max(h, target_char->ybearing);
-
-        w += target_char->advance_x;
-    }
-    h =  font->true_sizes[size_index];
-    // h = y1 - y0;
-    UI_assert(h >= 0);
-    return v2(w, h);
+    int index = 0, width;
+    if (!length || !UI_font_size_exists(font, size, &index)) return v2(0);
+    UI_measure_run(ctx, font, index, buff, length, INT_MAX, width);
+    return v2(width, font->true_sizes[index]);
 }
 
 v2 UI_push_text(
@@ -572,7 +525,7 @@ v2 UI_push_text(
     UI_assert(font != nullptr && "UI_Font *font is a null pointer!");
 
     int size_index = 0;
-    assert(UI_font_size_exists(font, size, &size_index) && "Requested font size is not initialized!");
+    if (!UI_font_size_exists(font, size, &size_index)) return v2(0);
 
     int x = dest_point.x, y = dest_point.y;
     int start_x = x;
@@ -581,10 +534,9 @@ v2 UI_push_text(
     int l = 0;
     if (length == 0)
         length = strlen(buff);
-    size_t offset = font->char_count * size_index;
-    for (int i = 0; i < length; i++) {
-        //if (buff[i] == '#') break;
-        UI_Font_Glyph_Info* target_char = &font->char_info[offset + UI_glyph_index(font, buff[i])];
+    for (int i = 0; i < length && buff[i]; ) {
+        u32 code = UI_next_codepoint(buff, length, i);
+        const auto target_char = UI_glyph(ctx, font, size_index, code);
         UI_Rect src;
         src.x = target_char->x0;
         src.y = target_char->y0;
@@ -681,6 +633,7 @@ static void UI_shutdown(UI_Context *ctx) {
         free(ctx->fonts[i].sizes);
         free(ctx->fonts[i].true_sizes);
         free(ctx->fonts[i].char_info);
+        delete ctx->fonts[i].glyphs;
     }
     ctx->parents.clear();
     ctx->hashes.clear();
@@ -818,6 +771,7 @@ UI_Block *UI_push_block(UI_Context *ctx) {
 //               be part of platform code at some point and the UI lib should take
 //               its own measurements.
 void UI_begin_frame(UI_Context *ctx, u64 ms_since_last_frame) {
+    for (int i = 0; i < ctx->fonts.count; ++i) ctx->fonts[i].glyphs->begin_frame();
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
     UI_assert(ctx->parents.count == 0);
@@ -1279,7 +1233,3 @@ void UI_render(UI_Context *ctx) {
         case UI_Render_Backend_Type::D3D11: UI_d3d11_render(ctx); break;
     }
 }
-
-
-
-
