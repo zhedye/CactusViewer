@@ -1,5 +1,6 @@
 #pragma once
 #include "main.h"
+#include "viewer/viewer.h"
 
 enum Key_ID
 {
@@ -509,10 +510,10 @@ struct Histogram {
 
 struct Global
 {
+    ViewerState viewer = viewer_defaults(false, true);
     Graphics graphics;
     Keys keys;
     dynarray <File_Data> files;
-    u32 current_file_index;
     u32 req_file_index;
     CRITICAL_SECTION thumb_upload_mutex;
     dynarray<Pending_Thumb_Upload> pending_thumb_uploads;
@@ -574,16 +575,10 @@ struct Global
 	i32 blur_lod;
 	f32 blur_scale;
 
-	int anim_index;
-	bool anim_play;
     unsigned char *anim_buffer;
-    int *anim_frame_delays;
 	Texture anim_texture;
-    int anim_frames;
-    uint32_t anim_frame_start = 0;
     bool anim_loaded;
     bool settings_visible;
-    bool exif_data_visible;
 
     int32_t settings_resetpos;
     int32_t settings_resetzoom;
@@ -595,7 +590,6 @@ struct Global
     float settings_movementmag;
     float settings_shiftslowmag;
     bool settings_movementinvert;
-    bool settings_autoplayGIFs;
     bool settings_sort = true;
     bool settings_sort_filepilot = true;
     bool settings_exif = true;
@@ -605,7 +599,6 @@ struct Global
     bool settings_always_show_gui = false;
     bool settings_dont_resize = false;
     bool settings_calculate_histograms = false;
-    bool settings_preview_thumbs = true;
     bool settings_esc_to_quit = true;
 	int32_t settings_selected_theme = UI_Theme_Cactus_Green;
 
@@ -633,8 +626,6 @@ struct Global
 	u64 histo_max_edit;
 	UI_Block* histo_block;
 
-    bool nearest_filtering = false;
-    bool pixel_grid = false;
 
     v2            paint_last_mouse = { -1.0f, -1.0f };
     v4            paint_brush_color;
@@ -643,6 +634,6 @@ struct Global
     bool          paint_mode_toggled;
 };
 
-Global global = {0};
+Global global = {};
 Global *G = &global;
 uint32_t CONFIG_FILE_VERSION = 1;

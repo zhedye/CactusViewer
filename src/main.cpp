@@ -1,6 +1,77 @@
 #include "main.h"
 #include "source.cpp"
 
+static bool win_pump()
+{
+    if (!Running) return false;
+    mouse_detection = WH - 170 - 60 * (G->viewer.anim_frames > 1) - (3 + THUMBS_DIM) * G->viewer.settings_preview_thumbs;
+    SwitchToFiber(G->message_loop_fiber);
+    UI_begin_frame(G->ui, 60);
+    UI_check_mouse();
+    G->show_gui = should_show_gui();
+    G->ui_mouse_hit_test = false;
+    return Running;
+}
+
+static bool win_changing_file;
+static bool win_prepare()
+{
+    win_changing_file = busy_loading() || !pending_drop_path.empty();
+    process_file_requests();
+    // Update slot ownership before building the UI that references those slots.
+    process_pending_thumb_uploads();
+    start_thumbnails();
+    get_window_size();
+
+    update_gui();
+    update_logic();
+    return G->loaded && !G->signals.init_step_2 && !G->minimized;
+}
+
+static bool win_finish(int)
+{
+    // Win32's fiber waits on worker handles and messages inside win_pump.
+    // Do not change the selection while a worker owns a load request.
+    if (G->files.Count && !busy_loading() && pending_drop_path.empty()) {
+        bool next = keyup(Key_Right) || keyup(MouseFr) || G->signals.next_image;
+        bool prev = keyup(Key_Left) || keyup(MouseBk) || G->signals.prev_image;
+        bool reload = G->signals.reload_file;
+        bool remove = G->signals.delete_current_image;
+        G->signals.next_image = G->signals.prev_image = false;
+        G->signals.reload_file = G->signals.delete_current_image = false;
+        u32 index = G->viewer.current_file_index;
+        if (remove && !win_changing_file && !reload) {
+            if (delete_current_image()) {
+                stop_thumbnails();
+                G->pending_folder_scan = false;
+                G->files.erase(&G->files[index]);
+                if (!G->files.Count) {
+                    G->viewer.current_file_index = 0;
+                    discard_image();
+                    set_to_no_file();
+                    SetWindowTextW(hwnd, L"CactusViewer");
+                } else {
+                    G->viewer.current_file_index = min(index, (u32)G->files.Count - 1);
+                    start_thumbnails();
+                    start_image_load(G->viewer.current_file_index);
+                }
+            }
+        } else if (reload && G->req_file_index < G->files.Count) {
+            start_image_load(G->req_file_index);
+        } else if (next && index + 1 < G->files.Count) {
+            win_command(CV_Next);
+        } else if (prev && index > 0) {
+            win_command(CV_Previous);
+        }
+    } else {
+        // Never defer a destructive action to a different displayed file.
+        G->signals.delete_current_image = false;
+    }
+    if (keyup(MouseL)) G->mouse_dn_hash = 0;
+    reset_inputs();
+    return Running;
+}
+
 int wmain(int argc, wchar_t **argv) {
     heic_init(); // Initialize shared decoder tables before either worker starts.
 
@@ -43,65 +114,8 @@ int wmain(int argc, wchar_t **argv) {
 	}
     if (argc > 1) pending_drop_path = argv[1];
 
-    while (Running) {
-        mouse_detection = WH - 170 - 60 * (G->anim_frames > 1) - (3 + THUMBS_DIM) * G->settings_preview_thumbs;
-		SwitchToFiber(G->message_loop_fiber);
-		UI_begin_frame(G->ui, 60);
-		UI_check_mouse();
-        G->show_gui = should_show_gui();
-		G->ui_mouse_hit_test = false;
-
-        if (!Running) break;
-        bool changing_file = busy_loading() || !pending_drop_path.empty();
-        process_file_requests();
-        // Update slot ownership before building the UI that references those slots.
-        process_pending_thumb_uploads();
-        start_thumbnails();
-        get_window_size();
-
-        update_gui();
-		update_logic();
-        render();
-
-        // Do not change the selection while a worker owns a load request.
-        if (G->files.Count && !busy_loading() && pending_drop_path.empty()) {
-            bool next = keyup(Key_Right) || keyup(MouseFr) || G->signals.next_image;
-            bool prev = keyup(Key_Left) || keyup(MouseBk) || G->signals.prev_image;
-            bool reload = G->signals.reload_file;
-            bool remove = G->signals.delete_current_image;
-            G->signals.next_image = G->signals.prev_image = false;
-            G->signals.reload_file = G->signals.delete_current_image = false;
-            u32 index = G->current_file_index;
-            if (remove && !changing_file && !reload) {
-                if (delete_current_image()) {
-                    stop_thumbnails();
-                    G->pending_folder_scan = false;
-                    G->files.erase(&G->files[index]);
-                    if (!G->files.Count) {
-                        G->current_file_index = 0;
-                        discard_image();
-                        set_to_no_file();
-                        SetWindowTextW(hwnd, L"CactusViewer");
-                    } else {
-                        G->current_file_index = min(index, (u32)G->files.Count - 1);
-                        start_thumbnails();
-                        start_image_load(G->current_file_index);
-                    }
-                }
-            } else if (reload && G->req_file_index < G->files.Count) {
-                start_image_load(G->req_file_index);
-            } else if (next && index + 1 < G->files.Count) {
-                start_image_load(index + 1);
-            } else if (prev && index > 0) {
-                start_image_load(index - 1);
-            }
-        } else {
-            // Never defer a destructive action to a different displayed file.
-            G->signals.delete_current_image = false;
-        }
-        if (keyup(MouseL)) G->mouse_dn_hash = 0;
-        reset_inputs();
-    }
+    const ViewerLoop loop = {win_pump, win_prepare, render, win_finish};
+    viewer_run(&G->viewer, &win_platform, &loop);
     stop_thumbnails();
     reap_worker(G->image_worker, INFINITE);
     reap_worker(G->scan_worker, INFINITE);

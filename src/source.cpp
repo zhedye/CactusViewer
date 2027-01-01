@@ -1,5 +1,6 @@
 #pragma once
 #include "main.h"
+#include "viewer/viewer.c"
 #include "ui_core.h"
 #include "structs.h"
 #include "shaders.hlsl"
@@ -398,7 +399,7 @@ static Shader_Constants_Main set_main_shader_constants() {
 	result.aspect_wnd = G->graphics.aspect_wnd;
 	result.scale = G->scale;
 	result.position = G->position / v2(WW, -WH) * 2;
-	result.pixel_grid = (G->nearest_filtering && (G->truescale > 5) && G->pixel_grid) ? 1 : 0;
+	result.pixel_grid = (G->viewer.nearest_filtering && (G->truescale > 5) && G->viewer.pixel_grid) ? 1 : 0;
 	result.true_scale = G->truescale;
 	result.image_dim = v2(G->graphics.main_image.w, G->graphics.main_image.h);
 	result.window = v2(WW, WH);
@@ -531,12 +532,12 @@ static void save_settings() {
 	cJSON_AddItemToObject(config_file, "checkerboard_color_1", j_checkboard_color_1);
 	cJSON_AddItemToObject(config_file, "checkerboard_color_2", j_checkboard_color_2);
 	cJSON_AddItemToObject(config_file, "bg_color", j_bg_color);
-    cJSON_AddItemToObject(config_file, "settings_autoplayGIFs", cJSON_CreateBool(G->settings_autoplayGIFs));
+    cJSON_AddItemToObject(config_file, "settings_autoplayGIFs", cJSON_CreateBool(G->viewer.settings_autoplayGIFs));
     cJSON_AddItemToObject(config_file, "settings_movementmag", cJSON_CreateNumber(G->settings_movementmag));
     cJSON_AddItemToObject(config_file, "settings_shiftslowmag", cJSON_CreateNumber(G->settings_shiftslowmag));
     cJSON_AddItemToObject(config_file, "settings_movementinvert", cJSON_CreateBool(G->settings_movementinvert));
-    cJSON_AddItemToObject(config_file, "nearest_filtering", cJSON_CreateBool(G->nearest_filtering));
-    cJSON_AddItemToObject(config_file, "pixel_grid", cJSON_CreateBool(G->pixel_grid));
+    cJSON_AddItemToObject(config_file, "nearest_filtering", cJSON_CreateBool(G->viewer.nearest_filtering));
+    cJSON_AddItemToObject(config_file, "pixel_grid", cJSON_CreateBool(G->viewer.pixel_grid));
     cJSON_AddItemToObject(config_file, "settings_sort", cJSON_CreateBool(G->settings_sort));
     cJSON_AddItemToObject(config_file, "settings_sort_filepilot", cJSON_CreateBool(G->settings_sort_filepilot));
     cJSON_AddItemToObject(config_file, "settings_exif", cJSON_CreateBool(G->settings_exif));
@@ -545,7 +546,7 @@ static void save_settings() {
     cJSON_AddItemToObject(config_file, "settings_dont_resize", cJSON_CreateBool(G->settings_dont_resize));
     cJSON_AddItemToObject(config_file, "settings_selected_theme", cJSON_CreateNumber(G->settings_selected_theme));
     cJSON_AddItemToObject(config_file, "settings_calculate_histograms", cJSON_CreateBool(G->settings_calculate_histograms));
-    cJSON_AddItemToObject(config_file, "settings_preview_thumbs", cJSON_CreateBool(G->settings_preview_thumbs));
+    cJSON_AddItemToObject(config_file, "settings_preview_thumbs", cJSON_CreateBool(G->viewer.settings_preview_thumbs));
     cJSON_AddItemToObject(config_file, "settings_esc_to_quit", cJSON_CreateBool(G->settings_esc_to_quit));
     cJSON_AddItemToObject(config_file, "settings_hide_status_with_gui", cJSON_CreateBool(G->settings_hide_status_with_gui));
     cJSON_AddItemToObject(config_file, "settings_always_show_gui", cJSON_CreateBool(G->settings_always_show_gui));
@@ -593,12 +594,12 @@ static void load_settings() {
         read_color("bg_color", bg_color, 4);
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_resetpos"); 					if (item) G->settings_resetpos = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_resetzoom"); 				if (item) G->settings_resetzoom = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_autoplayGIFs"); 				if (item) G->settings_autoplayGIFs = item->valueint;
+		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_autoplayGIFs"); 				if (item) G->viewer.settings_autoplayGIFs = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_movementmag"); 				if (item) G->settings_movementmag = item->valuedouble;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_shiftslowmag"); 				if (item) G->settings_shiftslowmag = item->valuedouble;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_movementinvert"); 			if (item) G->settings_movementinvert = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "nearest_filtering"); 					if (item) G->nearest_filtering = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "pixel_grid"); 						if (item) G->pixel_grid = item->valueint;
+		item = cJSON_GetObjectItemCaseSensitive(config_file, "nearest_filtering"); 					if (item) G->viewer.nearest_filtering = item->valueint;
+		item = cJSON_GetObjectItemCaseSensitive(config_file, "pixel_grid"); 						if (item) G->viewer.pixel_grid = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_sort"); 						if (item) G->settings_sort = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_sort_filepilot"); 			if (item) G->settings_sort_filepilot = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_exif"); 						if (item) G->settings_exif = item->valueint;
@@ -607,7 +608,7 @@ static void load_settings() {
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_dont_resize"); 				if (item) G->settings_dont_resize = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_selected_theme"); 			if (item) G->settings_selected_theme = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_calculate_histograms"); 		if (item) G->settings_calculate_histograms = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_preview_thumbs"); 			if (item) G->settings_preview_thumbs = item->valueint;
+		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_preview_thumbs"); 			if (item) G->viewer.settings_preview_thumbs = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_esc_to_quit"); 				if (item) G->settings_esc_to_quit = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_hide_status_with_gui"); 		if (item) G->settings_hide_status_with_gui = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_always_show_gui"); 			if (item) G->settings_always_show_gui = item->valueint;
@@ -630,13 +631,7 @@ static void load_settings() {
     }
 }
 
-static uint32_t get_ticks() {
-    static LARGE_INTEGER frequency;
-    static bool n = QueryPerformanceFrequency(&frequency);
-    LARGE_INTEGER  result;
-    QueryPerformanceCounter(&result);
-    return 1000 * result.QuadPart / frequency.QuadPart;
-}
+static uint64_t win_clock_ms() { return GetTickCount64(); }
 static void center_window() {
     v2 display_size = v2(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
     RECT rect;
@@ -740,7 +735,7 @@ static void init_all() {
 	RGBAflags[2] = 1;
 	RGBAflags[3] = 1;
     G->alert.expires_at_ms = 0;
-	G->settings_autoplayGIFs = true;
+	G->viewer.settings_autoplayGIFs = true;
 	G->settings_movementmag = 2;
 	G->settings_shiftslowmag = 9;
 
@@ -943,44 +938,25 @@ static void refresh_display() {
     get_window_size();
 }
 
-static void fit_image_in()
+static void win_fit_image(ViewerFit mode)
 {
-    if (G->current_file_index >= G->files.Count) return;
+    if (G->viewer.current_file_index >= G->files.Count) return;
 	G->position = v2(0, 0);
-	f32 scale_w = (float)WW / G->graphics.main_image.w;
-	f32 scale_h = (float)WH / G->graphics.main_image.h;
-	G->req_truescale = (scale_w < scale_h) ? scale_w : scale_h;
-	G->files[G->current_file_index].scaled = true;
+	G->req_truescale = (float)viewer_scale(mode, WW, WH, G->graphics.main_image.w, G->graphics.main_image.h);
+	G->files[G->viewer.current_file_index].scaled = true;
 }
-static void fit_image_w()
-{
-    if (G->current_file_index >= G->files.Count) return;
-	G->position = v2(0, 0);
-	G->req_truescale = (float)WW / G->graphics.main_image.w;
-	G->files[G->current_file_index].scaled = true;
-}
-static void fit_image_h()
-{
-    if (G->current_file_index >= G->files.Count) return;
-	G->position = v2(0, 0);
-	G->req_truescale = (float)WH / G->graphics.main_image.h;
-	G->files[G->current_file_index].scaled = true;
-}
-static void fit_image_1()
-{
-    if (G->current_file_index >= G->files.Count) return;
-	G->position = v2(0, 0);
-	G->req_truescale = 1;
-	G->files[G->current_file_index].scaled = true;
-}
+static void fit_image_in() { win_fit_image(CV_Contain); }
+static void fit_image_w()  { win_fit_image(CV_Width); }
+static void fit_image_h()  { win_fit_image(CV_Height); }
+static void fit_image_1()  { win_fit_image(CV_Actual); }
 
 static void apply_settings() {
 	bool dont_apply_scale = false;
     switch (G->settings_resetzoom) {
     case 0: dont_apply_scale = true; break;
     case 1: // Save zoom for each file
-		if (G->files[G->current_file_index].scaled)
-        	G->req_truescale = G->files[G->current_file_index].scale;
+		if (G->files[G->viewer.current_file_index].scaled)
+            G->req_truescale = G->files[G->viewer.current_file_index].scale;
 		else // use new file setting
 		{
 			switch (G->settings_newfilezoom)
@@ -999,7 +975,7 @@ static void apply_settings() {
     case 0: // Persistent position across all files
         break;
     case 1: // Save position for each file
-        G->position = G->files[G->current_file_index].pos;
+        G->position = G->files[G->viewer.current_file_index].pos;
         break;
     case 2: // Reset to center
         G->position = v2(0, 0);
@@ -1086,10 +1062,10 @@ static bool load_image_post() {
     release_texture(G->anim_texture);
     release_paint_canvas(&G->graphics);
     if (first) refresh_display();
-    if (G->anim_frames) {
+    if (G->viewer.anim_frames) {
         G->anim_texture = create_texture(nullptr, image.w, image.h, true);
         if (!G->anim_texture.srv) { unload_anim_image(); return false; }
-        G->anim_frame_start = get_ticks();
+        viewer_seek(&G->viewer, 0, win_clock_ms());
     } else {
         image.texture = create_texture(image.data, image.w, image.h, false);
         free(image.data);
@@ -1104,7 +1080,7 @@ static bool load_image_post() {
     DLOG_IMAGE("Aspect ratio: %d:%d = %f", frac.n1, frac.n2, G->graphics.main_image.aspect_ratio);
 
     wchar_t title[512];
-    swprintf(title, array_size(title), L"CactusViewer %hs - %ws", VERSION, G->files[G->current_file_index].file.name);
+    swprintf(title, array_size(title), L"CactusViewer %hs - %ws", VERSION, G->files[G->viewer.current_file_index].file.name);
     SetWindowTextW(hwnd, title);
 
     DLOG_IMAGE("Applying settings");
@@ -1523,6 +1499,7 @@ static void sort_images(dynarray<File_Data>& files, const wchar_t *file_path,
 }
 
 #include "folder_loader.cpp"
+#include "os/windows.cpp"
 
 
 
@@ -1560,7 +1537,7 @@ static HRESULT save_image(Encoder_Format encoder_format, wchar_t* path, bool cli
 
 	Graphics* ctx = &G->graphics;
 
-    if (!G->loaded || !G->files.Count || G->files[G->current_file_index].failed ||
+    if (!G->loaded || !G->files.Count || G->files[G->viewer.current_file_index].failed ||
         G->signals.init_step_2 || !ctx->main_image.texture.srv) return E_FAIL;
     HRESULT hr = S_OK;
 	if (!clipboard && path == 0) {
@@ -1929,7 +1906,7 @@ static void update_gui() {
 				UI_Color4 col_value = theme->text_reg_main;   // white for dynamic values
 				UI_Color4 col_label = theme->text_reg_mid;    // gray for static labels/separators
 
-				UI_text(col_value, G->ui_font, font_size_status, "%i", G->current_file_index + 1);
+				UI_text(col_value, G->ui_font, font_size_status, "%i", G->viewer.current_file_index + 1);
 				UI_text(col_label, G->ui_font, font_size_status, " / ");
 				UI_text(col_value, G->ui_font, font_size_status, "%i", G->files.Count);
 				UI_text(col_label, G->ui_font, font_size_status, "          ");
@@ -1938,9 +1915,9 @@ static void update_gui() {
 				UI_text(col_label, G->ui_font, font_size_status, " x ");
 				UI_text(col_value, G->ui_font, font_size_status, "%d", G->graphics.main_image.h);
 
-				if (G->anim_frames > 0) {
+				if (G->viewer.anim_frames > 0) {
 					UI_text(col_label, G->ui_font, font_size_status, " - frames: ");
-					UI_text(col_value, G->ui_font, font_size_status, "%i", G->anim_frames);
+					UI_text(col_value, G->ui_font, font_size_status, "%i", G->viewer.anim_frames);
 				}
 
 				UI_text(col_label, G->ui_font, font_size_status, "          ");
@@ -2335,30 +2312,32 @@ static void update_gui() {
 				G->check_mouse_hashes.push_back(control_menu->hash);
 				UI_push_parent_defer(ctx, control_menu)
 				{
-					if (G->loaded && G->anim_frames > 1) {
+					if (G->loaded && G->viewer.anim_frames > 1) {
 						UI_Button_Style style_main = btn_default;
 						UI_Button_Style style_side = btn_default;
 						style_side.size = v2(35, 30);
 						style_main.size = v2(75, 30);
 						char *str_play = "Play";
 						char *str_pause = "Pause";
-						char *str_button = G->anim_play ? str_pause : str_play;
-						f32 req_index_f = G->anim_index;
-						sprintf(slider_style.string, "frame: %i \\ %i", G->anim_index, G->anim_frames - 1);
-						UI_slider(&slider_style, axis_x,  &req_index_f, 0, G->anim_frames - 1, UI_hash_djb2(ctx, "gif_slider"));
-						G->anim_index = clamp((int)req_index_f, 0, G->anim_frames - 1);
-						int req_index_i = G->anim_index;
+						char *str_button = G->viewer.anim_play ? str_pause : str_play;
+						f32 req_index_f = G->viewer.anim_index;
+						sprintf(slider_style.string, "frame: %i \\ %i", G->viewer.anim_index, G->viewer.anim_frames - 1);
+						UI_slider(&slider_style, axis_x,  &req_index_f, 0, G->viewer.anim_frames - 1, UI_hash_djb2(ctx, "gif_slider"));
+						if ((int)req_index_f != G->viewer.anim_index)
+							viewer_seek(&G->viewer, (int)req_index_f, win_clock_ms());
+						int req_index_i = G->viewer.anim_index;
 						UI_push_parent_defer(ctx, UI_bar(axis_x))
 						{
 							UI_get_current_parent(ctx)->style.layout.spacing = v2(5);
-							UI_set_disabled_defer((G->anim_play || G->anim_index == 0)) {
+							UI_set_disabled_defer((G->viewer.anim_play || G->viewer.anim_index == 0)) {
 								if (UI_button(&style_side, "<<")) req_index_i--;
 							}
-							if (UI_button(&style_main, str_button)) G->anim_play = !G->anim_play;
-							UI_set_disabled_defer((G->anim_play || G->anim_index == G->anim_frames - 1)) {
+							if (UI_button(&style_main, str_button)) win_command(CV_PlayPause);
+							UI_set_disabled_defer((G->viewer.anim_play || G->viewer.anim_index == G->viewer.anim_frames - 1)) {
 								if (UI_button(&style_side, ">>")) req_index_i++;
 							}
-							G->anim_index = clamp(req_index_i, 0, G->anim_frames - 1);
+							if (req_index_i != G->viewer.anim_index)
+								viewer_seek(&G->viewer, req_index_i, win_clock_ms());
 						}
 					}
 					static float testnr = 0.1;
@@ -2376,19 +2355,19 @@ static void update_gui() {
 						UI_get_current_parent(ctx)->style.layout.spacing = v2(5);
 						UI_Button_Style style = btn_default;
 						style.size = v2(75, 42);
-						UI_set_disabled_defer((G->files.Count == 0) || G->scanning_folder || !(G->current_file_index > 0)) {
+						UI_set_disabled_defer((G->files.Count == 0) || G->scanning_folder || !(G->viewer.current_file_index > 0)) {
 							if (UI_button(&style, "<< Prev")) {
 								send_signal(G->signals.prev_image);
 							}
 						}
-						UI_set_disabled_defer((G->files.Count == 0) || G->scanning_folder || !(G->current_file_index < G->files.Count - 1)) {
+						UI_set_disabled_defer((G->files.Count == 0) || G->scanning_folder || !(G->viewer.current_file_index < G->files.Count - 1)) {
 							if (UI_button(&style, "Next >>")) {
 								send_signal(G->signals.next_image);
 							}
 						}
 
 					}
-					float file = G->current_file_index;
+					float file = G->viewer.current_file_index;
 					slider_style.string[0] = 0;
 					slider_style.col_text = {
 						theme->text_reg_main_d,
@@ -2397,7 +2376,7 @@ static void update_gui() {
 						theme->text_reg_main_d
 					};
 					slider_style.bar_long_axis -= 30;
-					sprintf(slider_style.string, "file: %i \\ %i", G->current_file_index + 1, G->files.Count);
+					sprintf(slider_style.string, "file: %i \\ %i", G->viewer.current_file_index + 1, G->files.Count);
 					slider_style.bar_short_axis = slider_style.pad_min_size = 15;
 					UI_push_parent_defer(ctx, UI_bar(axis_x))
 					{
@@ -2486,10 +2465,10 @@ static void update_gui() {
 							UI_get_current_parent(ctx)->style.layout.spacing = v2(19);
 							UI_push_parent_defer(ctx, UI_bar(axis_y))
 							{
-								UI_checkbox(&checkbox_default, &G->nearest_filtering, "nrst");
+								UI_checkbox(&checkbox_default, &G->viewer.nearest_filtering, "nrst");
 								UI_tooltip("Toggle between nearest-neighbor and linear filtering");
-								if (!G->nearest_filtering) UI_set_disabled(true);
-								UI_checkbox(&checkbox_default, &G->pixel_grid, "grid");
+								if (!G->viewer.nearest_filtering) UI_set_disabled(true);
+								UI_checkbox(&checkbox_default, &G->viewer.pixel_grid, "grid");
 								UI_tooltip("Show pixel grid");
 								UI_reset_disabled();
 							}
@@ -2529,14 +2508,14 @@ static void update_gui() {
 								style.size = btn_size;
 								if (UI_button(&style, "config")) {
 									G->settings_visible = true;
-									G->exif_data_visible = false;
+									G->viewer.exif_data_visible = false;
 								}
 								UI_tooltip("Open settings menu");
 							}
 							style.size = v2(20, 25);
 							UI_set_disabled_defer(!G->graphics.main_image.has_exif) {
 								if (UI_button(&style, "i")) {
-									G->exif_data_visible = true;
+									G->viewer.exif_data_visible = true;
 									G->settings_visible = false;
 								}
 								if (!G->graphics.main_image.has_exif)
@@ -2549,7 +2528,7 @@ static void update_gui() {
 					}
 				}
 			}
-			if (G->files.Count && G->settings_preview_thumbs) {
+			if (G->files.Count && G->viewer.settings_preview_thumbs) {
 				i32 thumb_dim = THUMBS_DIM;
 				UI_Block *thumbs_bar = UI_push_block(ctx);
 				thumbs_bar->style.size[axis_x] = { UI_Size_t::pixels, f32(WW), 1 };
@@ -2565,7 +2544,7 @@ static void update_gui() {
 					// centered, and large file indexes never become pixel coordinates.
 					static int previous_index = 0;
 					static f32 displacement = 0;
-					int selected = int(G->current_file_index);
+					int selected = int(G->viewer.current_file_index);
 					displacement += f32(selected - previous_index) * thumb_dim;
 					previous_index = selected;
 					if (!UI_find_block(ctx, thumbs_bar->hash, UI_PREVIOUS) ||
@@ -2611,7 +2590,7 @@ static void update_gui() {
 	}
 
 	static bool exif_popup_open = false;
-	if (G->exif_data_visible || exif_popup_open) {
+	if (G->viewer.exif_data_visible || exif_popup_open) {
 		UI_set_disabled(false);
 
 		UI_Block *frame = UI_push_block(ctx, 0);
@@ -2636,7 +2615,7 @@ static void update_gui() {
 		if (menu_ref) {
 			if (!UI_point_in_rect(menu_ref->position, menu_ref->position + menu_ref->size, UI_get_mouse())) {
 				if (keydn(MouseL))
-					G->exif_data_visible = false;
+					G->viewer.exif_data_visible = false;
 			}
 		}
 		UI_Color4 col_0 = theme->text_header_2;
@@ -2943,7 +2922,7 @@ static void update_gui() {
 				}
 			}
 			UI_push_parent_defer(ctx, UI_bar(axis_y)) {
-				UI_checkbox(&checkbox_default, &G->settings_autoplayGIFs, "Autoplay GIF files upon loading");
+				UI_checkbox(&checkbox_default, &G->viewer.settings_autoplayGIFs, "Autoplay GIF files upon loading");
 				UI_checkbox(&checkbox_default, &G->settings_sort, "Sort files according to folder's sorting order (otherwise it's alphabetical)");
 				UI_checkbox(&checkbox_default, &G->settings_sort_filepilot, "Check FilePilot for sort order (before Windows Explorer)");
 				UI_checkbox(&checkbox_default, &G->settings_movementinvert, "Inverted pan movement with WASD");
@@ -2955,9 +2934,9 @@ static void update_gui() {
 				UI_checkbox(&checkbox_default, &G->settings_always_show_gui, "Always show GUI");
 				UI_checkbox(&checkbox_default, &G->settings_dont_resize, "Don't resize window on image change");
 				UI_checkbox(&checkbox_default, &G->settings_calculate_histograms, "Calculate image histograms (relatively performance intensive on load)");
-                bool previews_before = G->settings_preview_thumbs;
-				UI_checkbox(&checkbox_default, &G->settings_preview_thumbs, "Show thumbnail bar of images in folder.");
-                if (previews_before != G->settings_preview_thumbs) G->force_loop = true;
+                bool previews_before = G->viewer.settings_preview_thumbs;
+				UI_checkbox(&checkbox_default, &G->viewer.settings_preview_thumbs, "Show thumbnail bar of images in folder.");
+                if (previews_before != G->viewer.settings_preview_thumbs) G->force_loop = true;
 				UI_tooltip("Generates thumbnails for images in the folder (can be performance intensive with large folders and is limited to 25.600 images.)");
 				UI_checkbox(&checkbox_default, &G->settings_esc_to_quit, "Pressing ESC exits the application (when not in fullscreen)");
 
@@ -3142,10 +3121,10 @@ enum Drag_index {
 static bool delete_current_image() {
     if (!G->loaded || busy_loading() || !pending_drop_path.empty()) return false;
 	if (G->files.Count == 0) return false;
-	if (G->current_file_index >= G->files.Count) return false;
-    if (G->files[G->current_file_index].failed) return false;
+	if (G->viewer.current_file_index >= G->files.Count) return false;
+    if (G->files[G->viewer.current_file_index].failed) return false;
 
-	wchar_t *file_path = G->files[G->current_file_index].file.path;
+	wchar_t *file_path = G->files[G->viewer.current_file_index].file.path;
 
 	// Double null-terminated string required by SHFileOperation
     wchar_t path_buffer[CUTE_FILES_MAX_PATH + 1] = {};
@@ -3176,7 +3155,7 @@ static void shuffle_folder() {
         int j = rand() % (i + 1);
         swap(File_Data, G->files[i], G->files[j]);
     }
-    G->current_file_index = G->req_file_index = 0;
+    G->viewer.current_file_index = G->req_file_index = 0;
     G->signals.reload_file = true;
     start_thumbnails();
 }
@@ -3188,22 +3167,15 @@ static void update_logic() {
     paint_update();
 
 	if (keyup(Key_F11))
-		toggle_fullscreen(hwnd);
+		win_command(CV_Fullscreen);
 	if (keyup(Key_Esc) && fullscreen)
 		exit_fullscreen(hwnd);
 	if (keyup(Key_Esc) && !fullscreen && G->settings_esc_to_quit)
 		post_quit();
 
-	if (keyup(Key_F)) {
-        //send_signal(G->signals.update_filtering);
-        G->nearest_filtering = !G->nearest_filtering;
-    }
-    if (keyup(Key_G)) {
-        G->pixel_grid = !G->pixel_grid;
-    }
-	if (G->files.Count > 0 && keyup(Key_R)) {
-		refresh_folder();
-	}
+    if (keyup(Key_F)) win_command(CV_Filter);
+    if (keyup(Key_G)) win_command(CV_Grid);
+    if (keyup(Key_R)) win_command(CV_Reload);
 	if (G->files.Count > 0 && keyup(Key_Delete)) {
 		send_signal(G->signals.delete_current_image);
 	}
@@ -3346,21 +3318,19 @@ static void update_logic() {
             diff = -diff;
         G->position += diff;
     }
-	if (G->loaded && G->anim_frames > 1) {
-        int reqindex = G->anim_index;
+	if (G->loaded && G->viewer.anim_frames > 1) {
         if (keypress(Key_Up)) {
-            reqindex--;
+            win_command(CV_FrameBack);
             keyrelease(Key_Up);
         }
         if (keypress(Key_Down)) {
-            reqindex++;
+            win_command(CV_FrameForward);
             keyrelease(Key_Down);
         }
         if (keypress(Key_Space)) {
             keyrelease(Key_Space);
-            G->anim_play = !G->anim_play;
+            win_command(CV_PlayPause);
         }
-        G->anim_index = clamp(reqindex, 0, G->anim_frames - 1);
     }
 
     G->graphics.aspect_wnd = (float)WW / WH;
@@ -3376,12 +3346,12 @@ static void update_logic() {
     if (G->loaded && G->files.Count > 0) {
         if (!WantCaptureMouse)
             G->scale *= 1 + G->keys.scroll_y_diff * 0.1 / (1 + G->settings_shiftslowmag * keypress(Key_Shift)) * !G->paint_mode;
-        if (G->files[G->current_file_index].type != 1) {
-            G->files[G->current_file_index].pos = G->position;
-            G->files[G->current_file_index].scale = G->truescale;
+        if (G->files[G->viewer.current_file_index].type != 1) {
+            G->files[G->viewer.current_file_index].pos = G->position;
+            G->files[G->viewer.current_file_index].scale = G->truescale;
         }
 		if (G->keys.scroll_y_diff > 0)
-			G->files[G->current_file_index].scaled = true;
+			G->files[G->viewer.current_file_index].scaled = true;
     }
 
     if (G->graphics.main_image.w > 0) {
@@ -3542,23 +3512,14 @@ static void render() {
 			reset_image_edit();
 
 			G->loaded = true;
-            DLOG_IMAGE("G->loaded = true, current_file_index=%u, files.Count=%u", G->current_file_index, G->files.Count);
+            DLOG_IMAGE("G->loaded = true, current_file_index=%u, files.Count=%u", G->viewer.current_file_index, G->files.Count);
 		}
 
-		if (G->files.Count > 0 && !G->files[G->current_file_index].failed) { // check if we have a folder open and no failed to load image
-			if (G->anim_frames > 0) {
-				uint32_t now = get_ticks();
-				uint32_t delta = now - G->anim_frame_start;
-				if (G->anim_play && !G->minimized)
+		if (G->files.Count > 0 && !G->files[G->viewer.current_file_index].failed) { // check if we have a folder open and no failed to load image
+			if (G->viewer.anim_frames > 0) {
+				if (G->viewer.anim_play && !G->minimized)
 					G->force_loop = true;
-				if (delta >= G->anim_frame_delays[G->anim_index] && G->anim_play) {
-					G->anim_index++;
-					if (G->anim_index == G->anim_frames) {
-						G->anim_index = 0;
-					}
-					G->anim_frame_start = now;
-				}
-                unsigned char* texture_data_start = G->anim_buffer + size_t(G->anim_index) *
+                unsigned char* texture_data_start = G->anim_buffer + size_t(G->viewer.anim_index) *
                     size_t(G->anim_texture.size.x) * size_t(G->anim_texture.size.y) * 4;
 				upload_texture(&G->anim_texture, texture_data_start, G->anim_texture.size.x, G->anim_texture.size.y);
 				target_srv = &G->anim_texture.srv;
@@ -3589,7 +3550,7 @@ static void render() {
 		ctx->device_ctx->RSSetState(ctx->raster_state);
 		ctx->device_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 		ctx->device_ctx->IASetInputLayout(nullptr);
-		if (G->nearest_filtering || force_nearest)
+		if (G->viewer.nearest_filtering || force_nearest)
 			ctx->device_ctx->PSSetSamplers(0, 1, &ctx->sampler_nearest);
 		else
 			ctx->device_ctx->PSSetSamplers(0, 1, &ctx->sampler_linear);

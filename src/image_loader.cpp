@@ -33,11 +33,9 @@ static bool reap_worker(HANDLE& slot, DWORD timeout = 0) {
 
 static void unload_anim_image() {
     free(G->anim_buffer);
-    free(G->anim_frame_delays);
+    free(G->viewer.anim_frame_delays);
     G->anim_buffer = nullptr;
-    G->anim_frame_delays = nullptr;
-    G->anim_index = G->anim_frames = 0;
-    G->anim_play = false;
+    viewer_begin_image(&G->viewer, 0, nullptr, 0);
 }
 
 struct ImageJob {
@@ -260,8 +258,8 @@ static void discard_image();
 static void load_failed(const char *message) {
     discard_image();
     SetWindowTextW(hwnd, L"CactusViewer");
-    if (G->current_file_index < G->files.Count) {
-        File_Data& file = G->files[G->current_file_index];
+    if (G->viewer.current_file_index < G->files.Count) {
+        File_Data& file = G->files[G->viewer.current_file_index];
         file.loading = false;
         file.failed = true;
     }
@@ -276,7 +274,7 @@ static void load_failed(const char *message) {
 static bool start_image_load(u32 index) {
     if (G->image_worker || G->scan_worker || G->signals.init_step_2 || index >= G->files.Count) return false;
     File_Data& file = G->files[index];
-    G->current_file_index = index;
+    G->viewer.current_file_index = index;
     G->loaded = false;
     G->alert.expires_at_ms = 0;
     file.failed = false;
@@ -299,8 +297,8 @@ static bool start_image_load(u32 index) {
 static void finish_image_load() {
     if (!reap_worker(G->image_worker)) return;
     auto job = std::move(image_job);
-    if (G->current_file_index >= G->files.Count) return;
-    File_Data& file = G->files[G->current_file_index];
+    if (G->viewer.current_file_index >= G->files.Count) return;
+    File_Data& file = G->files[G->viewer.current_file_index];
     file.loading = false;
     if (job->error) {
         load_failed(job->error);
@@ -326,10 +324,8 @@ static void finish_image_load() {
     G->signals.update_orientation_step_2 = image.orientation != 0;
     file.type = job->type;
     if (job->frames) {
-        G->anim_frames = job->frames;
-        G->anim_frame_delays = std::exchange(job->delays, nullptr);
+        viewer_begin_image(&G->viewer, job->frames, std::exchange(job->delays, nullptr), win_clock_ms());
         G->anim_buffer = std::exchange(job->pixels, nullptr);
-        G->anim_play = G->settings_autoplayGIFs;
     } else {
         image.data = std::exchange(job->pixels, nullptr);
         if (G->settings_calculate_histograms && job->histogram.peak) {

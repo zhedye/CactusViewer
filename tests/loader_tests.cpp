@@ -198,7 +198,7 @@ static void click_gallery_tile(int index) {
     G->mouse_dn_hash = 0;
     CHECK(start_image_load(G->req_file_index));
     drain();
-    CHECK(G->current_file_index == index);
+    CHECK(G->viewer.current_file_index == index);
 }
 
 static void test_heif(const std::wstring& fixtures) {
@@ -248,22 +248,22 @@ static void test_heif(const std::wstring& fixtures) {
     drop(root.c_str());
     drain();
     process_pending_thumb_uploads();
-    CHECK(G->files.Count == 4 && G->current_file_index == 0);
+    CHECK(G->files.Count == 4 && G->viewer.current_file_index == 0);
     for (int i : {1, 2, 3, 0, 2}) {
         CHECK(thumbnail_slot(i) >= 0);
         click_gallery_tile(i);
         CHECK(!G->files[i].failed && G->files[i].type == TYPE_HEIF);
         CHECK(G->graphics.main_image.w == widths[i] && G->graphics.main_image.h == heights[i]);
-        if (i == 3) CHECK(G->anim_frames == 2 && G->anim_texture.srv);
-        else CHECK(!G->anim_frames && G->graphics.main_image.texture.srv && G->graphics.main_image.has_histo);
+        if (i == 3) CHECK(G->viewer.anim_frames == 2 && G->anim_texture.srv);
+        else CHECK(!G->viewer.anim_frames && G->graphics.main_image.texture.srv && G->graphics.main_image.has_histo);
     }
     drop(paths[1].c_str());
     drain();
     process_pending_thumb_uploads();
-    CHECK(G->current_file_index == 1 && !G->files[1].failed && thumbnail_slot(1) >= 0);
+    CHECK(G->viewer.current_file_index == 1 && !G->files[1].failed && thumbnail_slot(1) >= 0);
     stop_thumbnails();
     G->files.reset_count();
-    G->current_file_index = 0;
+    G->viewer.current_file_index = 0;
     G->show_gui = false;
     for (auto& path : paths) CHECK(DeleteFileW(win32_read_path(path).c_str()));
     CHECK(RemoveDirectoryW(root.c_str()));
@@ -297,14 +297,14 @@ static void test_camera_heic(const wchar_t *source) {
     G->settings_exif = true;
     auto check_photo = [&]() {
         auto& image = G->graphics.main_image;
-        CHECK(G->current_file_index == 1 && !G->files[1].failed && G->files[1].type == TYPE_HEIF);
+        CHECK(G->viewer.current_file_index == 1 && !G->files[1].failed && G->files[1].type == TYPE_HEIF);
         CHECK(image.w == w && image.h == h && image.texture.srv);
         CHECK(image.has_histo && image.has_exif == exif && thumbnail_slot(1) >= 0);
     };
     drop(root.c_str());
     drain();
     process_pending_thumb_uploads();
-    CHECK(G->files.Count == 2 && G->current_file_index == 0);
+    CHECK(G->files.Count == 2 && G->viewer.current_file_index == 0);
     click_gallery_tile(1);
     check_photo();
     click_gallery_tile(0);
@@ -318,7 +318,7 @@ static void test_camera_heic(const wchar_t *source) {
     G->settings_exif = old_exif;
     stop_thumbnails();
     G->files.reset_count();
-    G->current_file_index = 0;
+    G->viewer.current_file_index = 0;
     G->show_gui = false;
     CHECK(DeleteFileW(photo.c_str()) && DeleteFileW(neighbor.c_str()) && RemoveDirectoryW(root.c_str()));
     printf("PASS camera HEIC %dx%d EXIF=%d, thumbnail, histogram, folder, reselection and drop\n", w, h, exif);
@@ -360,7 +360,7 @@ static void test_long_gallery_path() {
         drop(name);
         drain();
         process_pending_thumb_uploads();
-        CHECK(G->files.Count == count && G->current_file_index == target);
+        CHECK(G->files.Count == count && G->viewer.current_file_index == target);
         CHECK(!G->files[target].failed && thumbnail_slot(target) >= 0);
         click_gallery_tile(other);
         click_gallery_tile(target);
@@ -380,7 +380,7 @@ static void test_long_gallery_path() {
     UI_end_frame(G->ui);
     stop_thumbnails();
     G->files.reset_count();
-    G->current_file_index = 0;
+    G->viewer.current_file_index = 0;
     if (!folder) {
         CHECK(DeleteFileW((L"\\\\?\\" + generated).c_str()));
         CHECK(DeleteFileW((root + L"\\a.png").c_str()) && RemoveDirectoryW(root.c_str()));
@@ -404,7 +404,7 @@ static void test_gallery_preview() {
     }
     drop(L"gallery\\SCREEN-1.PNG");
     drain();
-    CHECK(G->files.Count == 5 && G->current_file_index == 2 && !G->files[2].failed);
+    CHECK(G->files.Count == 5 && G->viewer.current_file_index == 2 && !G->files[2].failed);
     auto& gfx = G->graphics;
     G->show_gui = true;
     auto draw = [&]() {
@@ -421,7 +421,7 @@ static void test_gallery_preview() {
             auto& b = (*blocks)[i];
             if (!(b.flags & UI_Block_Flags_thumb)) continue;
             CHECK(b.style.misc == thumbnail_slot(tiles));
-            if (tiles++ == G->current_file_index) selected = &b;
+            if (tiles++ == G->viewer.current_file_index) selected = &b;
             else CHECK(!b.first && !(b.flags & UI_Block_Flags_draw_image));
         }
         CHECK(tiles == 5 && selected && selected->first);
@@ -486,7 +486,7 @@ static void test_gallery_preview() {
     check_detail(draw(), 0.90f);
     stop_thumbnails();
     G->files.reset_count();
-    G->current_file_index = 0;
+    G->viewer.current_file_index = 0;
     G->show_gui = false;
     for (auto name : neighbors) CHECK(DeleteFileA(name));
     CHECK(DeleteFileA(sample) && RemoveDirectoryA("gallery"));
@@ -499,12 +499,12 @@ static void test_thumbnail_window() {
     File_Data file = {};
     CHECK(describe_image(absolute_path(L"images\\file2.png").c_str(), file));
     G->files.resize(6700, file);
-    G->settings_preview_thumbs = false;
+    G->viewer.settings_preview_thumbs = false;
     start_thumbnails();
     CHECK(!G->graphics.thumbs.srv && !G->thumb_worker);
-    G->settings_preview_thumbs = true;
+    G->viewer.settings_preview_thumbs = true;
     auto move_to = [](int selected) {
-        G->current_file_index = selected;
+        G->viewer.current_file_index = selected;
         start_thumbnails();
         CHECK(reap_worker(G->thumb_worker, 15000));
         process_pending_thumb_uploads();
@@ -519,13 +519,13 @@ static void test_thumbnail_window() {
     move_to(6699);
     CHECK(thumbnail_slot(6400) == -1);
     move_to(0);
-    G->settings_preview_thumbs = false;
+    G->viewer.settings_preview_thumbs = false;
     start_thumbnails();
     CHECK(!G->graphics.thumbs.d3d_texture && thumbnail_slot(0) == -1);
-    G->settings_preview_thumbs = true;
+    G->viewer.settings_preview_thumbs = true;
     move_to(6699);
     G->files.reset_count();
-    G->current_file_index = 0;
+    G->viewer.current_file_index = 0;
     start_thumbnails();
     CHECK(!G->graphics.thumbs.srv);
     puts("PASS 6700-entry sliding thumbnail window, cache reuse, eviction, disable and re-enable");
@@ -538,9 +538,9 @@ static void cycle() {
     process_pending_thumb_uploads();
     CHECK(thumbnail_slot(0) == 0 && thumbnail_slot(1) == 1);
     CHECK(G->graphics.paint_canvas_uav && G->graphics.paint_canvas_preview_srv);
-    CHECK(start_image_load(1 - G->current_file_index));
+    CHECK(start_image_load(1 - G->viewer.current_file_index));
     drain();
-    CHECK(!G->files[G->current_file_index].failed && !G->graphics.main_image.data);
+    CHECK(!G->files[G->viewer.current_file_index].failed && !G->graphics.main_image.data);
 }
 
 int main() {
@@ -603,7 +603,7 @@ int main() {
     load_settings();
     G->settings_dont_resize = true;
     G->settings_calculate_histograms = true;
-    G->settings_preview_thumbs = true;
+    G->viewer.settings_preview_thumbs = true;
     G->settings_sort = true;
     G->settings_sort_filepilot = false;
     unsigned char pixel[] = {23, 37, 44, 255};
@@ -641,7 +641,7 @@ int main() {
     drop(L"bad.png");
     drop(L"whitespace.ppm");
     drain();
-    CHECK(!wcscmp(G->files[G->current_file_index].file.name, L"whitespace.ppm"));
+    CHECK(!wcscmp(G->files[G->viewer.current_file_index].file.name, L"whitespace.ppm"));
     CHECK(G->histogram.r[32] && G->histogram.g[9] && G->histogram.b[10]);
     for (auto path : {L"short.ppm", L"bad.png", L"bad.gif"}) {
         drop(path);
@@ -661,19 +661,19 @@ int main() {
     fixture(L"restore.gif", gif, sizeof(gif));
     drop(L"restore.gif");
     drain();
-    CHECK(G->anim_frames == 3 && G->anim_frame_delays[2] == 70);
+    CHECK(G->viewer.anim_frames == 3 && G->viewer.anim_frame_delays[2] == 70);
     CHECK(G->anim_buffer[0] == 255 && G->anim_buffer[5] == 255 && G->anim_buffer[8] == 255);
     drop(L"bad.png");
     drain();
-    CHECK(!G->anim_buffer && !G->anim_frame_delays && !G->anim_frames && !G->anim_texture.srv);
+    CHECK(!G->anim_buffer && !G->viewer.anim_frame_delays && !G->viewer.anim_frames && !G->anim_texture.srv);
     puts("PASS GIF restore-previous, frame delays, animation cleanup");
     webp_fixtures();
     drop(L"static.webp");
     drain();
-    CHECK(!G->anim_frames && G->graphics.main_image.texture.srv && G->histogram.r[255] == 1);
+    CHECK(!G->viewer.anim_frames && G->graphics.main_image.texture.srv && G->histogram.r[255] == 1);
     drop(L"animated.webp");
     drain();
-    CHECK(G->anim_frames == 2 && G->anim_frame_delays[0] == 50 && G->anim_frame_delays[1] == 60);
+    CHECK(G->viewer.anim_frames == 2 && G->viewer.anim_frame_delays[0] == 50 && G->viewer.anim_frame_delays[1] == 60);
     CHECK(G->anim_buffer[0] == 255 && G->anim_buffer[5] == 255);
     puts("PASS static WebP and two-frame animated WebP pixels and delays");
     for (int i = 0; i < 3; ++i) cycle();

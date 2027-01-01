@@ -115,7 +115,7 @@ static void stop_thumbnails() {
 }
 
 static void start_thumbnails() {
-    if (!G->settings_preview_thumbs || !G->files.Count) {
+    if (!G->viewer.settings_preview_thumbs || !G->files.Count) {
         if (G->thumb_worker) cancel_thumbnails = true;
         else if (thumbs.first >= 0) stop_thumbnails();
         if (G->graphics.thumbs.srv) {
@@ -128,7 +128,7 @@ static void start_thumbnails() {
         return;
     }
     if (!pending_drop_path.empty() || G->pending_folder_scan) return;
-    int center = (int)G->current_file_index;
+    int center = (int)G->viewer.current_file_index;
     int last_start = max(0, G->files.Count - thumb_capacity);
     int first = min(last_start, max(0, center - thumb_capacity / 2));
     // Recenter in batches rather than restarting on every arrow key.
@@ -269,8 +269,8 @@ static DWORD WINAPI folder_scan_thread(void *param) {
 static void publish_folder(FolderScan& scan) {
     if (!scan.complete) return;
     stop_thumbnails();
-    if (G->current_file_index < G->files.Count) {
-        const File_Data& old = G->files[G->current_file_index];
+    if (G->viewer.current_file_index < G->files.Count) {
+        const File_Data& old = G->files[G->viewer.current_file_index];
         File_Data& match = scan.files[scan.selected];
         if (!_wcsicmp(old.file.path, match.file.path)) {
             match.pos = old.pos;
@@ -281,7 +281,7 @@ static void publish_folder(FolderScan& scan) {
         }
     }
     (G->files.swap)(scan.files);
-    G->current_file_index = scan.selected;
+    G->viewer.current_file_index = scan.selected;
     G->signals.reload_file = false;
     start_thumbnails();
 }
@@ -301,8 +301,8 @@ static void start_folder_scan(const wchar_t *path, bool directory) {
 }
 
 static void refresh_folder() {
-    if (busy_loading() || G->current_file_index >= G->files.Count) return;
-    start_folder_scan(G->files[G->current_file_index].file.path, false);
+    if (busy_loading() || G->viewer.current_file_index >= G->files.Count) return;
+    start_folder_scan(G->files[G->viewer.current_file_index].file.path, false);
 }
 
 static void process_file_requests() {

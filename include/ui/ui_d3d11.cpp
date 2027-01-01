@@ -326,7 +326,7 @@ void UI_d3d11_render(UI_Context *ctx) {
     }
 
     texture_array[UI_THUMB_ATLAS] = G->graphics.thumbs.srv;
-    texture_array[UI_THUMB_PREVIEW] = G->settings_preview_thumbs && G->loaded ? preview.srv : nullptr;
+    texture_array[UI_THUMB_PREVIEW] = G->viewer.settings_preview_thumbs && G->loaded ? preview.srv : nullptr;
 
     d3d_ctx->device_ctx->PSSetShaderResources(1, UI_MAX_TEXTURES, texture_array); 
     d3d_ctx->device_ctx->PSSetSamplers(0, 1, &d3d_ctx->sampler_state);

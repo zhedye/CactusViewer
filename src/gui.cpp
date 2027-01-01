@@ -290,7 +290,7 @@ bool UI_button(UI_Button_Style *style, char* name, ...) {
 		inner_block->style.size[axis_y] = box->style.size[axis_y];
 		inner_block->style.softness = 0;
 		box->style.softness = 0;
-		if (style->thumb_index == G->current_file_index) {
+		if (style->thumb_index == G->viewer.current_file_index) {
 			// A delayed or failed thumbnail decode must not hide the open image.
 			// Never borrow the previous image's texture during a file change.
 			const auto& image = G->graphics.main_image.texture;

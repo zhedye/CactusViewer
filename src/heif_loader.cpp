@@ -1,6 +1,6 @@
 // Included by image_loader.cpp. One context per operation: the main image and
 // thumbnail workers may be decoding different files at the same time.
-#include <heic/heic.h>
+#include "viewer/heif.c"
 
 struct HeifInput {
     static void diagnostic(void *, heic_severity severity, const char *message) {
@@ -50,37 +50,14 @@ struct HeifInput {
     }
 };
 
-// The existing animation renderer owns a contiguous RGBA buffer. Bound that
-// buffer independently of the decoder's own allocation limits.
 static bool decode_heif_sequence(HeifInput& input, ImageJob& job, const heic_sequence_info& seq) {
-    if (!seq.timescale || !seq.frame_count || seq.frame_count > 10000) return false;
-    std::unique_ptr<heic_sequence_decoder, decltype(&heic_sequence_decoder_destroy)> decoder(
-        heic_sequence_decoder_new(input.doc.get(), HEIC_FORMAT_RGBA), heic_sequence_decoder_destroy);
-    if (!decoder) return false;
-    std::unique_ptr<u8, decltype(&free)> pixels(nullptr, free);
-    std::unique_ptr<int, decltype(&free)> delays((int*)malloc(sizeof(int) * seq.frame_count), free);
-    if (!delays) return false;
-    for (u32 i = 0; i < seq.frame_count; ++i) {
-        heic_sequence_frame_info timing = {};
-        if (heic_doc_sequence_frame_info(input.doc.get(), i, &timing)) return false;
-        HeifInput::Frame frame(heic_sequence_decoder_decode_frame(decoder.get(), i),
-                               HeifInput::Release{input.ctx.get()});
-        if (!frame || !frame->data || frame->format != HEIC_FORMAT_RGBA) return false;
-        if (!i) {
-            if (!job.dimensions(frame->width, frame->height) ||
-                u64(job.bytes()) * seq.frame_count > 256ull * 1024 * 1024) return false;
-            pixels.reset((u8*)malloc(size_t(job.bytes()) * seq.frame_count));
-            if (!pixels) return false;
-        }
-        if (frame->width != job.w || frame->height != job.h || frame->stride != job.w * 4)
-            return false;
-        memcpy(pixels.get() + size_t(i) * job.bytes(), frame->data, job.bytes());
-        u64 ms = (u64(timing.duration) * 1000 + seq.timescale / 2) / seq.timescale;
-        delays.get()[i] = ms > INT_MAX ? INT_MAX : (ms ? (int)ms : 1);
-    }
-    job.pixels = pixels.release();
-    job.delays = delays.release();
-    job.frames = (int)seq.frame_count;
+    ViewerFrames f = viewer_sequence(input.ctx.get(), input.doc.get(), seq, job.max_dimension);
+    if (!f.pixels) return false;
+    job.w = f.w;
+    job.h = f.h;
+    job.pixels = f.pixels;
+    job.delays = f.delay;
+    job.frames = f.count;
     return true;
 }
 
@@ -109,11 +86,8 @@ static u8 *decode_heif_thumbnail(const wchar_t *path) {
     HeifInput input;
     if (!input.open(path)) return nullptr;
     auto doc = input.doc.get();
-    HeifInput::Frame frame(heic_doc_decode_thumbnail(doc, HEIC_FORMAT_RGBA),
+    HeifInput::Frame frame(viewer_heif_preview(doc),
                            HeifInput::Release{input.ctx.get()});
-    if (!frame) frame.reset(heic_doc_decode(doc, HEIC_FORMAT_RGBA));
-    if (!frame && heic_doc_kind(doc) == HEIC_KIND_SEQUENCE)
-        frame.reset(heic_doc_decode_sequence_frame(doc, 0, HEIC_FORMAT_RGBA));
     if (!frame || !frame->data || !frame->width || !frame->height ||
         frame->width > 16384 || frame->height > 16384 || frame->stride < int(frame->width) * 4)
         return nullptr;
