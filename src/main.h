@@ -3,6 +3,7 @@
 #define UNICODE
 
 #include <atomic>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <utility>
@@ -90,9 +91,6 @@ int FPS = MAX_FPS;
 bool VSYNC_ON = false;
 int mouse_detection = WH - 180;
 bool keepUI = false;
-float bg_color[4];
-float checkerboard_color_1[3];
-float checkerboard_color_2[3];
 float Checkerboard_size;
 int RGBAflags[4];
 // Only the message and main fibers touch this slot. A new request replaces
@@ -102,4 +100,4 @@ static std::wstring pending_drop_path;
 HWND hwnd;
 HGLRC hRC;
 
-char *APPDATA_FOLDER;
+std::wstring APPDATA_FOLDER;

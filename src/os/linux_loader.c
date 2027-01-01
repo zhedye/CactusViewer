@@ -33,6 +33,8 @@ static Image load_image(const char *path, bool preview)
             else
             {
                 im.pixels = stbi_load_from_memory(p, n, &im.w, &im.h, &c, 4);
+                // A settings edit must not race this worker. Apply orientation
+                // on the UI thread when the decoded image is published.
                 im.rotation = jpeg_rotation(&im, p, n);
             }
         }
@@ -84,9 +86,11 @@ static void make_tile(Tile *tile, const char *path)
     release(im);
 }
 
+typedef struct { double scale, x, y; int mode; } SavedView;
 typedef struct
 {
     char **paths;
+    SavedView *views;
     int count, index;
 } Folder;
 
@@ -107,6 +111,7 @@ static void clear_folder(Folder f)
     for (int i = 0; i < f.count; i++)
         free(f.paths[i]);
     free(f.paths);
+    free(f.views);
 }
 
 static int compare(const void *a, const void *b)
@@ -160,7 +165,10 @@ static Folder scan(const char *path)
         }
         closedir(d);
         if (f.count)
+        {
             qsort(f.paths, f.count, sizeof(char *), compare);
+            f.views = calloc((size_t)f.count, sizeof *f.views);
+        }
         if (name)
             for (int i = 0; i < f.count; i++)
                 if (!strcmp(strrchr(f.paths[i], '/') + 1, name))
@@ -248,6 +256,8 @@ static void select_image(int i)
 {
     if (!folder.count)
         return;
+    if (!loading && picture.pixels && folder.views && app.current_file_index < (unsigned)folder.count)
+        folder.views[app.current_file_index] = (SavedView){zoom, pan_x, pan_y, fit};
     app.current_file_index = (uint32_t)((i + folder.count) % folder.count);
     char *path = strdup(folder.paths[app.current_file_index]);
     if (!path)
@@ -276,6 +286,7 @@ static bool open_path(const char *path)
     }
     clear_folder(folder);
     folder = next;
+    loading = true; // Don't carry the old folder's selection into this cache.
     pthread_mutex_lock(&jobs.lock);
     ++jobs.generation;
     if (jobs.preview)
@@ -303,7 +314,7 @@ static void receive(void)
         tiles[jobs.tile.index % TileCount] = jobs.tile;
         jobs.tile_ready = false;
     }
-    if (app.settings_preview_thumbs)
+    if (app.prefs.settings_preview_thumbs)
         app.dirty = true;
     if (jobs.ready)
     {
@@ -311,9 +322,23 @@ static void receive(void)
         picture = jobs.result;
         jobs.result = (Image){0};
         jobs.ready = loading = false;
-        turn = picture.rotation;
+        turn = app.prefs.settings_exif ? picture.rotation : 0;
         viewer_begin_image(&app, picture.count, picture.delay, linux_clock_ms());
-        reset_view(1);
+        SavedView saved = folder.views ? folder.views[app.current_file_index] : (SavedView){0};
+        double x = pan_x, y = pan_y;
+        ViewerFit mode = viewer_open_fit(&app.prefs, saved.scale > 0);
+        if (mode == CV_RestoreZoom) { zoom = saved.scale; fit = saved.mode; }
+        if (mode == CV_KeepZoom || mode == CV_RestoreZoom)
+        {
+            if (fit) reset_view(fit);
+        }
+        else reset_view(mode);
+        switch (app.prefs.settings_resetpos)
+        {
+        case 0: pan_x = x; pan_y = y; break;
+        case 1: pan_x = saved.x; pan_y = saved.y; break;
+        case 2: pan_x = pan_y = 0; break;
+        }
     }
     pthread_mutex_unlock(&jobs.lock);
 }

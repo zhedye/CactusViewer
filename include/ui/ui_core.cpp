@@ -148,7 +148,7 @@ inline f32 UI_round_away_from_zero(f32 value) {
 
 static f32 UI_lerp_f32(f32 a, f32 b, f32 t)
 {
-	if (UI_abs(a - b) > 3) G->force_loop = true;
+	if (UI_abs(a - b) > 3) UI_request_frame();
 	return (a + (b - a) * t);
 }
 
@@ -164,7 +164,7 @@ u32 UI_lerp_u32(u32 col_a, u32 col_b, f32 t, bool refresh_test = false) {
 		u8 d_b = UI_abs(b2 - b1);
 		u8 d_a = UI_abs(a2 - a1);
 		u8 br = 5;
-		G->force_loop |= d_r > br || d_g > br || d_b > br || d_a > br;
+		if (d_r > br || d_g > br || d_b > br || d_a > br) UI_request_frame();
 	}
 
 	u8 r = (u8)(r1 + UI_round_away_from_zero((r2 - r1) * t));
@@ -270,22 +270,21 @@ i32 UI_create_texture(UI_Context *ctx, u8 *data, int w, int h) {
         return handle;
     }
 
-    switch (ctx->backend)
-    {
-        case UI_Render_Backend_Type::D3D11: 
-            UI_d3d11_create_texture(ctx, handle, data, w, h); break;
-    }
+    ctx->renderer.create_texture(ctx, handle, data, w, h);
 
     return handle;
 }
 
 #include "ui_glyphs.cpp"
 
+#ifdef UI_STB_FONT
+#include "ui_stb_font.cpp"
+#else
 UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_size, int ASCII_start, int ASCII_end, int *sizes, int sizes_count)
 {
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
-    UI_assert(ctx->backend != UI_Render_Backend_Type::None && "No render backend is initialized!");
+    UI_assert(ctx->renderer.create_texture);
 
     std::unique_ptr<UI_GlyphCache> glyphs(new UI_GlyphCache);
     // FreeType borrows the font data; the caller releases its copy on return.
@@ -395,7 +394,8 @@ UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_s
     return font;
 }
 
-UI_Font *UI_load_font_file(UI_Context *ctx, char *path, int ASCII_start, int ASCII_end, int *sizes, int sizes_count)
+#endif
+UI_Font *UI_load_font_file(UI_Context *ctx, const char *path, int ASCII_start, int ASCII_end, int *sizes, int sizes_count)
 {
     int size = 0;
     unsigned char *buffer = nullptr;
@@ -423,11 +423,7 @@ UI_Font *UI_load_font_file(UI_Context *ctx, char *path, int ASCII_start, int ASC
 void UI_push_vertex(UI_Context *ctx, UI_Vertex vertex) {
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
-    switch (ctx->backend)
-    {
-        case UI_Render_Backend_Type::D3D11: 
-            UI_d3d11_push_vertex(ctx, vertex); break;
-    }
+    ctx->vertices.push_back(vertex);
 }
 
 int UI_find_font_size_index(UI_Font *font, u16 size)
@@ -599,14 +595,15 @@ UI_Context * UI_init_context() {
     for (int i = 0; i < UI_MAX_TEXTURES; i++)
         ctx->textures[i] = 0;
     
+#ifndef UI_STB_FONT
     FT_Init_FreeType(&ctx->ft_lib);
     FT_Library_SetLcdFilter(ctx->ft_lib, FT_LCD_FILTER_LIGHT);
+#endif
 
 	ctx->strings.init_reserve(GB(4), 1024 * 128);
 
 	ctx->buffer_index = 0;
     ctx->frame_id = 0;
-    ctx->backend = UI_Render_Backend_Type::None;
     ctx->viewport = v2(0,0);
     ctx->backend_context = nullptr;
     ctx->vertices.init_null();
@@ -622,8 +619,7 @@ UI_Context * UI_init_context() {
 }
 
 static void UI_shutdown(UI_Context *ctx) {
-    if (ctx->backend == UI_Render_Backend_Type::D3D11)
-        UI_d3d11_shutdown(ctx);
+    if (ctx->renderer.shutdown) ctx->renderer.shutdown(ctx);
     for (auto& frame : ctx->buffers) {
         for (int i = 0; i < frame.count; ++i) frame[i].string.clear();
         frame.clear();
@@ -633,7 +629,9 @@ static void UI_shutdown(UI_Context *ctx) {
         free(ctx->fonts[i].sizes);
         free(ctx->fonts[i].true_sizes);
         free(ctx->fonts[i].char_info);
+#ifndef UI_STB_FONT
         delete ctx->fonts[i].glyphs;
+#endif
     }
     ctx->parents.clear();
     ctx->hashes.clear();
@@ -643,7 +641,9 @@ static void UI_shutdown(UI_Context *ctx) {
     ctx->fonts.clear();
     ctx->vertices.clear();
     free(ctx->string_storage);
+#ifndef UI_STB_FONT
     if (ctx->ft_lib) FT_Done_FreeType(ctx->ft_lib);
+#endif
     delete ctx;
 }
 
@@ -771,13 +771,13 @@ UI_Block *UI_push_block(UI_Context *ctx) {
 //               be part of platform code at some point and the UI lib should take
 //               its own measurements.
 void UI_begin_frame(UI_Context *ctx, u64 ms_since_last_frame) {
+#ifndef UI_STB_FONT
     for (int i = 0; i < ctx->fonts.count; ++i) ctx->fonts[i].glyphs->begin_frame();
+#endif
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
     UI_assert(ctx->parents.count == 0);
     // Manage previous frame://///////////////////
-    v2 mouse = UI_get_mouse();
-    v2 mouse_delta = UI_get_mouse_delta();
     ctx->want_capture_keyboard = false;
     ctx->want_capture_mouse = false;
     ctx->last_frame_time = ms_since_last_frame;
@@ -798,7 +798,7 @@ void UI_begin_frame(UI_Context *ctx, u64 ms_since_last_frame) {
 	frame->reset_count();
 
     // Reset the tree
-    ctx->viewport = _v2(get_client_size());
+    ctx->viewport = UI_get_client_size();
     ctx->vertices.reset_count();
 }
 
@@ -1152,7 +1152,7 @@ void UI_end_frame(UI_Context *ctx) {
 void UI_render(UI_Context *ctx) {
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
-    UI_assert(ctx->backend != UI_Render_Backend_Type::None && "No render backend is initialized!");
+    UI_assert(ctx->renderer.draw);
     // prepare render data
 	auto buffer = UI_get_current_frame_buffer(ctx);
 	for (int i = 0; i < buffer->count; i++) {
@@ -1163,7 +1163,7 @@ void UI_render(UI_Context *ctx) {
         vertex.dst_p0 = block->position;
         vertex.dst_p1 = vertex.dst_p0 + v2(block->size.e[axis_x], 
                                            block->size.e[axis_y]);
-		if (vertex.dst_p0.x > WW || vertex.dst_p0.y > WH ||
+		if (vertex.dst_p0.x > ctx->viewport.x || vertex.dst_p0.y > ctx->viewport.y ||
 			vertex.dst_p1.x < 0 || vertex.dst_p1.y < 0)
 			continue;
         vertex.texture_id = -1;
@@ -1194,8 +1194,8 @@ void UI_render(UI_Context *ctx) {
         vertex.clp_p1 = v2(-1,-1);
 		if (!(block->flags & UI_Block_Flags_no_clip))
         	if (block->clip_rect.w >= 0 && block->clip_rect.h >= 0) {
-        	    vertex.clp_p0 = block->clip_rect.pos;
-        	    vertex.clp_p1 = block->clip_rect.pos + block->clip_rect.size;
+                vertex.clp_p0 = v2(block->clip_rect.x, block->clip_rect.y);
+                vertex.clp_p1 = vertex.clp_p0 + v2(block->clip_rect.w, block->clip_rect.h);
         	}
         vertex.ui_block = block->hash;
 		UI_push_vertex(ctx, vertex);
@@ -1227,9 +1227,10 @@ void UI_render(UI_Context *ctx) {
     ctx->debug.last_block_count = buffer->count;
     ctx->debug.last_vertex_count = ctx->vertices.count;
 
-    // dispatch the appropriate backend to draw the vertices
-    switch (ctx->backend)
-    {
-        case UI_Render_Backend_Type::D3D11: UI_d3d11_render(ctx); break;
-    }
+    // Both renderers consume the same back-to-front order. Equal depths
+    // stay in submission order, including adjacent glyphs and popup layers.
+    auto behind = [](const UI_Vertex &a, const UI_Vertex &b) { return a.depth > b.depth; };
+    if (ctx->vertices.count > 1 && !std::is_sorted(ctx->vertices.begin(), ctx->vertices.end(), behind))
+        std::stable_sort(ctx->vertices.begin(), ctx->vertices.end(), behind);
+    ctx->renderer.draw(ctx);
 }

@@ -580,28 +580,6 @@ struct Global
     bool anim_loaded;
     bool settings_visible;
 
-    int32_t settings_resetpos;
-    int32_t settings_resetzoom;
-    int32_t settings_copy_color_format;
-    int32_t settings_copy_color_enclose_type;
-    bool settings_copy_color_include_alpha = false;
-    bool settings_copy_color_normalize_rgb = false;
-    int32_t settings_newfilezoom;
-    float settings_movementmag;
-    float settings_shiftslowmag;
-    bool settings_movementinvert;
-    bool settings_sort = true;
-    bool settings_sort_filepilot = true;
-    bool settings_exif = true;
-    bool settings_hide_status_fullscreen = false;
-    bool settings_hide_status_with_gui = false;
-    bool settings_start_in_fullscreen = false;
-    bool settings_always_show_gui = false;
-    bool settings_dont_resize = false;
-    bool settings_calculate_histograms = false;
-    bool settings_esc_to_quit = true;
-	int32_t settings_selected_theme = UI_Theme_Cactus_Green;
-
 	bool mouse_dragging = false;
 
     bool paint_mode = false;
@@ -636,4 +614,3 @@ struct Global
 
 Global global = {};
 Global *G = &global;
-uint32_t CONFIG_FILE_VERSION = 1;

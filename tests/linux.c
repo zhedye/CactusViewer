@@ -3,6 +3,122 @@
 #include "../src/linux_main.c"
 #undef main
 #include <assert.h>
+#include <sys/wait.h>
+
+// Exercise the real startup, event loop and shutdown twice without ever
+// mapping a window or directing a key to another application.
+static int launch;
+static unsigned gl_frames;
+void __real_glXSwapBuffers(Display *, GLXDrawable);
+void __wrap_glXSwapBuffers(Display *d, GLXDrawable w)
+{
+    assert(glGetError() == GL_NO_ERROR);
+    if (!gl_frames) {
+        printf("OpenGL: %s (%s)\n", glGetString(GL_VERSION), glGetString(GL_RENDERER));
+        unsigned char pixel[4];
+        glReadBuffer(GL_BACK);
+        glReadPixels(2,height-4,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+        assert(pixel[0] == 0x19 && pixel[1] == 0x23 && pixel[2] == 0x1f);
+        glReadPixels(25,height-56,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+        assert(pixel[0] == 255 && pixel[1] == 0 && pixel[2] == 0);
+    }
+    if (controls.panel == PanelSettings && getenv("CV_TEST_CAPTURE")) {
+        size_t bytes = (size_t)width*height*3;
+        unsigned char *rgb = malloc(bytes);
+        assert(rgb);
+        glPixelStorei(GL_PACK_ALIGNMENT,1);
+        glReadPixels(0,0,width,height,GL_RGB,GL_UNSIGNED_BYTE,rgb);
+        FILE *file = fopen("bin/ui-test.ppm","wb");
+        assert(file);
+        fprintf(file,"P6\n%d %d\n255\n",width,height);
+        for (int y=height-1;y>=0;--y)
+            assert(fwrite(rgb+(size_t)y*width*3,3,width,file)==(size_t)width);
+        fclose(file);
+        free(rgb);
+    }
+    ++gl_frames;
+    __real_glXSwapBuffers(d,w);
+}
+int __wrap_XMapWindow(Display *d, Window w)
+{
+    if (launch == 2)
+    {
+        assert(app.prefs.nearest_filtering && app.prefs.pixel_grid && app.exif_data_visible);
+        assert(!app.prefs.checkerboard && !app.prefs.settings_autoplayGIFs);
+        assert(app.prefs.settings_preview_thumbs && app.prefs.settings_resetzoom == 2);
+    }
+    const char *keys = launch == 1 ? "fgmcat2q" : "q";
+    for (size_t i = strlen(keys); i; --i)
+    {
+        XEvent event = {0};
+        event.xkey.type = KeyPress;
+        event.xkey.window = w;
+        event.xkey.display = d;
+        event.xkey.keycode = XKeysymToKeycode(d, keys[i - 1]);
+        XPutBackEvent(d, &event);
+    }
+    return 0;
+}
+
+static void test_preferences(void)
+{
+    assert(!setenv("MESA_SHADER_CACHE_DISABLE","true",1));
+    char root[] = "bin/cactus-config-XXXXXX";
+    assert(mkdtemp(root));
+    char *dir = realpath(root, NULL);
+    assert(dir && !setenv("HOME", dir, 1) && !setenv("XDG_CONFIG_HOME", "relative", 1));
+    char *path = linux_config_path();
+    assert(path && !strncmp(path, dir, strlen(dir)) && !strcmp(path + strlen(dir), "/.config/cactusviewer/config.json"));
+    free(path);
+    assert(!setenv("XDG_CONFIG_HOME", dir, 1));
+    path = linux_config_path();
+    assert(path && !strncmp(path, dir, strlen(dir)) && !strcmp(path + strlen(dir), "/cactusviewer/config.json"));
+    assert(access(path, F_OK) && errno == ENOENT);
+    if (getenv("DISPLAY"))
+    {
+        for (launch = 1; launch <= 2; ++launch)
+        {
+            pid_t child = fork();
+            assert(child >= 0);
+            if (!child)
+            {
+                alarm(10);
+                _exit(viewer_main(0, NULL));
+            }
+            int status;
+            assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+        }
+        puts("X11 quit and relaunch restored preferences OK");
+    }
+    else
+    {
+        load_settings();
+        key(XK_f);
+        save_settings();
+    }
+    struct stat st, after;
+    assert(!stat(path, &st) && !(st.st_mode & 077));
+    linux_defaults();
+    load_settings();
+    assert(app.prefs.nearest_filtering);
+    save_settings();
+    assert(!stat(path, &after) && after.st_ino == st.st_ino);
+    FILE *large = fopen(path, "wb");
+    assert(large && !fseek(large, CV_CONFIG_LIMIT, SEEK_SET) && fputc(' ', large) != EOF);
+    assert(!fclose(large));
+    config_path = path;
+    assert(!preferences_load(&app.prefs, &config_session, linux_config_io));
+    assert(!preferences_save(&app.prefs, &config_session, linux_config_io));
+    config_path = NULL;
+    assert(!stat(path, &after) && after.st_size == CV_CONFIG_LIMIT + 1);
+    assert(!unlink(path));
+    *strrchr(path, '/') = 0;
+    assert(!rmdir(path) && !rmdir(dir));
+    free(path);
+    free(dir);
+    linux_defaults();
+    puts("Linux XDG path, HOME fallback, private file and unchanged save OK");
+}
 
 static void wait_for_picture(void)
 {
@@ -19,8 +135,78 @@ static void wait_for_picture(void)
 // creating a visible window or sending input to the user's desktop.
 static bool finish_smoke_frame(int wait_ms)
 {
-    assert(wait_ms == -1 && !app.dirty && app.nearest_filtering);
+    assert(wait_ms == -1 && !app.dirty && app.prefs.nearest_filtering);
     return false;
+}
+
+static void pointer_event(int type, int x, int y, unsigned button)
+{
+    XEvent event = {0};
+    event.xbutton.type = type;
+    event.xbutton.display = display;
+    event.xbutton.window = window;
+    event.xbutton.x = x;
+    event.xbutton.y = y;
+    if (type == MotionNotify) event.xmotion.state = button;
+    else event.xbutton.button = button;
+    XPutBackEvent(display,&event);
+    assert(linux_pump());
+}
+
+static void click(int x, int y)
+{
+    pointer_event(ButtonPress,x,y,1);
+    pointer_event(ButtonRelease,x,y,1);
+}
+
+static void test_controls(void)
+{
+    XResizeWindow(display,window,960,540);
+    XSync(display,False);
+    resize(960,540);
+    help = false;
+    app.exif_data_visible = false;
+    click(920,20);
+    assert(controls.panel==PanelSettings);
+    draw();
+    assert(zoom == (double)(height-CvToolbarHeight-TilePitch-16)/picture.h);
+    pointer_event(MotionNotify,720,178,0);
+    assert(overlay_dirty && !app.dirty);
+    linux_present();
+    assert(!overlay_dirty && !app.dirty);
+    pointer_event(ButtonPress,730,350,2);
+    pointer_event(MotionNotify,110,450,Button2Mask);
+    pointer_event(ButtonRelease,110,450,2);
+    assert(!pan_x && !pan_y);
+    click(720,178);
+    assert(app.prefs.nearest_filtering);
+    click(720,178);
+    assert(!app.prefs.nearest_filtering);
+    double before = zoom;
+    pointer_event(ButtonPress,730,350,1);
+    pointer_event(MotionNotify,950,450,Button1Mask);
+    pointer_event(ButtonRelease,950,450,1);
+    assert(!controls.active && app.prefs.zoom_factor==4 && zoom==before && pan_x==0 && pan_y==0);
+    app.prefs.zoom_factor=1.25f;
+    assert(key(XK_Escape) && !controls.panel);
+    key(XK_F10);
+    assert(controls.hidden && zoom > before);
+    key(XK_F10);
+    assert(!controls.hidden && zoom == before);
+    click(80,23);
+    assert(controls.panel==PanelView);
+    click(105,103);
+    assert(!controls.panel && zoom==1);
+    click(30,20);
+    click(42,65);
+    assert(entering_path && !controls.panel);
+    XKeyEvent cancel = {0};
+    cancel.display = display;
+    cancel.keycode = XKeysymToKeycode(display,XK_Escape);
+    path_key(&cancel);
+    assert(!entering_path);
+    key(XK_0);
+    puts("Shared UI through X11: settings, sliders, capture, Escape, open and actual size OK");
 }
 
 static void test_heif(void)
@@ -59,8 +245,8 @@ static void test_heif(void)
 
 int main(void)
 {
-    app = viewer_defaults(true, false);
-    app.pause_on_step = true;
+    linux_defaults();
+    test_preferences();
     heic_init();
     test_heif();
     char uri_text[] = "file:///tmp/%E5%9B%BE%202.jpg";
@@ -90,6 +276,10 @@ int main(void)
     assert(open_path("tests/fixtures/sequence.avif"));
     wait_for_picture();
     assert(picture.count == 2 && app.anim_index == 0);
+    key(XK_a);
+    assert(!app.anim_play && !app.prefs.settings_autoplayGIFs);
+    key(XK_a);
+    assert(app.anim_play && app.prefs.settings_autoplayGIFs);
     key(XK_space);
     assert(!app.anim_play);
     key(XK_period);
@@ -113,6 +303,13 @@ int main(void)
     wait_for_picture();
     assert(picture.w == 2 && picture.h == 1);
     assert(sample_color(.5, .5, 0) == 0xff0000 && sample_color(1.5, .5, 0) == 255);
+    assert(backdrop(NULL) == 0x181b1e && backdrop(app.prefs.checkerboard_color_1) == 0x646464);
+    picture.pixels[3] = 0;
+    assert(sample_color(.5, .5, 0x123456) == 0x123456);
+    key(XK_f);
+    assert(sample_color(.5, .5, 0x123456) == 0x123456);
+    key(XK_f);
+    picture.pixels[3] = 255;
     key(XK_bracketright);
     double u, v;
     assert(coordinates(width / 2, height / 4, &u, &v) && u < 1);
@@ -122,13 +319,21 @@ int main(void)
     key(XK_bracketleft);
     assert(zoom == before);
     key(XK_0);
+    key(XK_2);
+    assert(fit == CV_Width);
+    key(XK_Right);
+    wait_for_picture();
+    assert(fit == CV_Width && zoom == (double)width / picture.w);
+    key(XK_0);
+    key(XK_Left);
+    wait_for_picture();
+    key(XK_0);
     if (getenv("DISPLAY"))
     {
         display = XOpenDisplay(NULL);
         assert(display);
-        window = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 200, 100, 0, 0, 0);
-        gc = XCreateGC(display, window, 0, NULL);
-        resize(200, 100);
+        assert(create_gl_window(200,146));
+        resize(200, 146);
         draw();
         assert(XGetPixel(surface, 25, 50) == 0xff0000 && XGetPixel(surface, 175, 50) == 255);
         key(XK_h);
@@ -136,6 +341,8 @@ int main(void)
         draw();
         assert(open_path("tests/fixtures/sequence.avif"));
         wait_for_picture();
+        XResizeWindow(display,window,400,250);
+        XSync(display,False);
         resize(400, 250);
         key(XK_t);
         draw();
@@ -151,6 +358,7 @@ int main(void)
         wait_for_picture();
         assert(picture.w == 73 && picture.h == 55);
         draw();
+        test_controls();
         XEvent input = {0};
         input.xkey.type = KeyPress;
         input.xkey.window = window;
@@ -159,13 +367,13 @@ int main(void)
         XPutBackEvent(display, &input);
         const ViewerLoop smoke = {linux_pump, linux_prepare, linux_present, finish_smoke_frame};
         viewer_run(&app, &linux_platform, &smoke);
-        assert(app.nearest_filtering);
+        assert(app.prefs.nearest_filtering);
         XSync(display, False);
         XDestroyImage(surface);
-        XFreeGC(display, gc);
-        XDestroyWindow(display, window);
+        assert(gl_frames >= 7 && glGetError() == GL_NO_ERROR);
+        destroy_gl_window();
         XCloseDisplay(display);
-        puts("X11 framebuffer and overlay OK");
+        puts("GLX framebuffer, toolbar and overlay OK");
     }
     pthread_mutex_lock(&jobs.lock);
     jobs.stop = true;

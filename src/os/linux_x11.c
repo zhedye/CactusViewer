@@ -32,9 +32,11 @@ static void linux_command(ViewerCommand cmd)
 
 static bool key(KeySym k)
 {
+    if (k == XK_Escape && cv_dismiss(&controls)) { app.dirty = true; return true; }
     switch (k)
     {
     case XK_Escape:
+        return !app.prefs.settings_esc_to_quit;
     case XK_q:
         return false;
     case XK_Left: case XK_Page_Up: linux_command(CV_Previous); break;
@@ -43,11 +45,27 @@ static bool key(KeySym k)
     case XK_End: linux_command(CV_Last); break;
     case XK_r: linux_command(CV_Reload); break;
     case XK_F11: linux_command(CV_Fullscreen); break;
+    case XK_F10:
+        cv_dismiss(&controls);
+        controls.hidden = !controls.hidden;
+        if (fit) reset_view(fit);
+        break;
+    case XK_o:
+        cv_dismiss(&controls);
+        entering_path = true;
+        path_error = false;
+        input_path[0] = 0;
+        break;
+    case XK_s:
+        controls.panel = controls.panel == PanelSettings ? PanelClosed : PanelSettings;
+        controls.active = controls.scroll = 0;
+        break;
     case XK_h:
         help = !help;
         break;
     case XK_t:
         linux_command(CV_Thumbnails);
+        if (fit) reset_view(fit);
         break;
     case XK_m:
         linux_command(CV_Metadata);
@@ -62,7 +80,12 @@ static bool key(KeySym k)
         linux_command(CV_Grid);
         break;
     case XK_c:
-        checker = !checker;
+        app.prefs.checkerboard = !app.prefs.checkerboard;
+        break;
+    case XK_a:
+        app.prefs.settings_autoplayGIFs = !app.prefs.settings_autoplayGIFs;
+        if (picture.count > 1 && app.anim_play != app.prefs.settings_autoplayGIFs)
+            linux_command(CV_PlayPause);
         break;
     case XK_4:
     case XK_5:
@@ -70,14 +93,12 @@ static bool key(KeySym k)
         channels ^= 1 << (k - XK_4);
         break;
     case XK_0:
-        reset_view(1);
-        break;
     case XK_1:
-        reset_view(0);
-        break;
     case XK_2:
     case XK_3:
-        reset_view(k - XK_0);
+        app.prefs.settings_resetzoom = k == XK_0 ? 1 : k == XK_1 ? 4 : (int)(k - XK_0);
+        if (k == XK_0) app.prefs.settings_newfilezoom = 0;
+        reset_view(viewer_open_fit(&app.prefs, false));
         break;
     case XK_bracketleft:
     case XK_bracketright:
@@ -94,11 +115,11 @@ static bool key(KeySym k)
     case XK_equal:
     case XK_plus:
     case XK_KP_Add:
-        magnify(1.25, width * .5, height * .5);
+        magnify(app.prefs.zoom_factor, width * .5, view_center());
         break;
     case XK_minus:
     case XK_KP_Subtract:
-        magnify(.8, width * .5, height * .5);
+        magnify(1.0 / app.prefs.zoom_factor, width * .5, view_center());
         break;
     case XK_space: linux_command(CV_PlayPause); break;
     case XK_comma: linux_command(CV_FrameBack); break;
@@ -107,6 +128,84 @@ static bool key(KeySym k)
         return true;
     }
     app.dirty = true;
+    return true;
+}
+
+static void path_key(XKeyEvent *event)
+{
+    KeySym sym;
+    char buf[64];
+    int bytes = XLookupString(event,buf,sizeof buf,&sym,NULL);
+    size_t n = strlen(input_path);
+    path_error = false;
+    if (sym == XK_Escape) entering_path = false;
+    else if (sym == XK_Return || sym == XK_KP_Enter)
+    {
+        const char *path = input_path, *home = getenv("HOME");
+        char full[sizeof input_path];
+        if (home && path[0] == '~' && path[1] == '/' &&
+            snprintf(full,sizeof full,"%s%s",home,path+1) < (int)sizeof full) path = full;
+        path_error = entering_path = !open_path(path);
+    }
+    else if (sym == XK_BackSpace && n)
+    {
+        do --n; while (n && (input_path[n]&0xc0) == 0x80);
+        input_path[n] = 0;
+    }
+    else if (bytes > 0 && (unsigned char)buf[0] >= 32 && n+bytes < sizeof input_path)
+    {
+        memcpy(input_path+n,buf,bytes);
+        input_path[n+bytes] = 0;
+    }
+    overlay_dirty = true;
+}
+
+static bool linux_ui_action(CvAction a)
+{
+    if (cv_common_action(a,&app,&linux_platform,folder.count)) return true;
+    switch (a)
+    {
+    case ActOpen: return key(XK_o);
+    case ActQuit: return false;
+    case ActFit: return key(XK_0);
+    case ActActual: return key(XK_1);
+    case ActWidth: return key(XK_2);
+    case ActHeight: return key(XK_3);
+    case ActSmaller: return key(XK_minus);
+    case ActLarger: return key(XK_plus);
+    case ActLeft: return key(XK_bracketleft);
+    case ActRight: return key(XK_bracketright);
+    default: return true;
+    }
+}
+
+static bool ui_pointer(XEvent *event, bool *running)
+{
+    static unsigned captured;
+    bool motion = event->type == MotionNotify;
+    int x = motion ? event->xmotion.x : event->xbutton.x;
+    int y = motion ? event->xmotion.y : event->xbutton.y;
+    int button = motion ? 0 : event->xbutton.button;
+    bool down = event->type == ButtonPress;
+    bool held = motion && (event->xmotion.state & Button1Mask);
+    // A drag belongs to the control or image that received its initial press.
+    if (motion && (event->xmotion.state & (Button1Mask|Button2Mask)) && !captured && !entering_path)
+        return false;
+    bool old = controls.capture;
+    int top = view_top(), bottom = view_bottom();
+    CvInput in = {width,height,x,y,down && button==1,event->type==ButtonRelease && button==1,
+                  held,down ? (button==4)-(button==5) : 0};
+    if (!entering_path)
+        *running = linux_ui_action(cv_ui(&controls,&app,NULL,in,folder.count,zoom,false));
+    if (fit && (view_top()!=top || view_bottom()!=bottom)) reset_view(fit);
+    bool consume = controls.capture || entering_path || captured;
+    if (down && consume && (button==1 || button==2)) captured |= 1u << button;
+    if (!down && !motion && (button==1 || button==2)) captured &= ~(1u << button);
+    if (old || consume) overlay_dirty = true;
+    if (!consume) return false;
+    if (in.press || in.release || held) app.dirty = true;
+    mouse_x = x;
+    mouse_y = y;
     return true;
 }
 
@@ -198,6 +297,8 @@ static void selection(XSelectionEvent *e)
             char *p = local_path(s);
             if (p && open_path(p))
             {
+                entering_path = false;
+                cv_dismiss(&controls);
                 ok = true;
                 break;
             }
@@ -218,6 +319,9 @@ static bool linux_pump(void)
     {
         XEvent e;
         XNextEvent(display, &e);
+        if (e.type == ButtonRelease) scrubbing = false;
+        if ((e.type == ButtonPress || e.type == ButtonRelease || e.type == MotionNotify) &&
+            ui_pointer(&e,&running)) continue;
         switch (e.type)
         {
         case Expose:
@@ -228,10 +332,8 @@ static bool linux_pump(void)
                 resize(e.xconfigure.width, e.xconfigure.height);
             break;
         case KeyPress:
-            running = key(XLookupKeysym(&e.xkey, 0));
-            break;
-        case ButtonRelease:
-            scrubbing = false;
+            if (entering_path) path_key(&e.xkey);
+            else running = key(XLookupKeysym(&e.xkey, 0));
             break;
         case ButtonPress:
             mouse_x = e.xbutton.x;
@@ -245,7 +347,7 @@ static bool linux_pump(void)
                 scrub(mouse_x);
             }
             if (e.xbutton.button == 4 || e.xbutton.button == 5)
-                magnify(e.xbutton.button == 4 ? 1.25 : .8, mouse_x, mouse_y);
+                magnify(e.xbutton.button == 4 ? app.prefs.zoom_factor : 1.0 / app.prefs.zoom_factor, mouse_x, mouse_y);
             if (e.xbutton.button == 8 || e.xbutton.button == 9)
                 linux_command(e.xbutton.button == 8 ? CV_Previous : CV_Next);
             break;
@@ -262,7 +364,7 @@ static bool linux_pump(void)
             mouse_x = e.xmotion.x;
             mouse_y = e.xmotion.y;
             if (inspect)
-                app.dirty = true;
+                overlay_dirty = true;
             break;
         case ClientMessage:
             if (e.xclient.message_type == atom("WM_PROTOCOLS") &&
@@ -287,7 +389,7 @@ static bool linux_prepare(void)
 
 static void linux_present(void)
 {
-    if (app.dirty) draw();
+    if (app.dirty || overlay_dirty) draw();
 }
 
 static bool linux_finish(int wait_ms)

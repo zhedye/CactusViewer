@@ -157,7 +157,7 @@ UI_Theme *UI_get_theme() {
 
 		init = true;
 	}
-	return &themes[G->settings_selected_theme];
+	return &themes[G->viewer.prefs.settings_selected_theme];
 }
 
 int UI_set_disabled(bool value) {
@@ -1700,7 +1700,7 @@ bool UI_histogram(UI_Histogram_Style *style, char* label) {
 		spawn_pos = UI_get_mouse();
 	}
 
-	if (G->settings_calculate_histograms) {
+	if (G->viewer.prefs.settings_calculate_histograms) {
 		if (!G->graphics.main_image.has_histo)
 			UI_tooltip("no histogram loaded for this image, reload to calculate");
 		else
@@ -1744,7 +1744,7 @@ bool UI_histogram(UI_Histogram_Style *style, char* label) {
 			UI_Block *ref_frame = UI_find_block(ctx, hframe->hash, UI_PREVIOUS);
 			if (ref_frame) {
 				if (UI_mouse_in_block_force(ref_frame)) {
-					G->histo_max_edit *= 1 + G->keys.scroll_y_diff * 0.1 / (1 + G->settings_shiftslowmag * keypress(Key_Shift));
+					G->histo_max_edit *= 1 + G->keys.scroll_y_diff * 0.1 / (1 + G->viewer.prefs.settings_shiftslowmag * keypress(Key_Shift));
 					G->histo_max_edit = max(G->histo_max_edit, 5);
 					if (keyup(MouseR)) {
 						G->histo_max_edit = G->histogram.peak;

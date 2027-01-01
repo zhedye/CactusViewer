@@ -1,5 +1,6 @@
 #pragma once
 #include "../os/platform.h"
+#include "preferences.h"
 
 typedef enum ViewerCommand
 {
@@ -10,15 +11,15 @@ typedef enum ViewerCommand
 
 typedef enum ViewerFit
 {
-    CV_Actual, CV_Contain, CV_Width, CV_Height
+    CV_Actual, CV_Contain, CV_Width, CV_Height, CV_KeepZoom, CV_RestoreZoom
 } ViewerFit;
 
 typedef struct ViewerState
 {
     uint32_t current_file_index;
     bool wrap_navigation, pause_on_step;
-    bool nearest_filtering, pixel_grid, exif_data_visible;
-    bool settings_preview_thumbs, settings_autoplayGIFs;
+    ViewerPreferences prefs;
+    bool exif_data_visible;
     bool anim_play, dirty;
     int anim_index, anim_frames;
     uint64_t anim_frame_start;
@@ -26,6 +27,7 @@ typedef struct ViewerState
 } ViewerState;
 
 static ViewerState viewer_defaults(bool wrap, bool thumbnails);
+static ViewerFit viewer_open_fit(const ViewerPreferences *p, bool has_saved_zoom);
 static double viewer_scale(int mode, int width, int height, int image_w, int image_h);
 static void viewer_begin_image(ViewerState *v, int frames, int *delays, uint64_t now);
 static void viewer_seek(ViewerState *v, int frame, uint64_t now);

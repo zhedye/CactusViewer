@@ -146,17 +146,30 @@ static bool UI_reserve_vertices(UI_D3D11_Context *d, UINT required) {
     return true;
 }
 
+void UI_d3d11_render(UI_Context *);
+void UI_d3d11_create_texture(UI_Context *, i32, u8 *, int, int);
+static void UI_d3d11_shutdown(UI_Context *);
+
+static bool UI_d3d11_update(UI_Context *ctx, int handle, int x, int y, int w, int h, const void *pixels) {
+    auto d = (UI_D3D11_Context *)ctx->backend_context;
+    auto texture = d->textures[handle].texture;
+    if (!texture) return false;
+    D3D11_BOX box = {UINT(x), UINT(y), 0, UINT(x + w), UINT(y + h), 1};
+    d->device_ctx->UpdateSubresource(texture, 0, &box, pixels, w * 4, 0);
+    return true;
+}
+
 void UI_d3d11_init(UI_Context *ctx, ID3D11Device1* device, ID3D11DeviceContext1* device_context) {
 
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
-    UI_assert(ctx->backend == UI_Render_Backend_Type::None && "A different backend was already initalized!");
+    UI_assert(!ctx->renderer.draw);
     UI_assert(device != nullptr && "D3D11 device is null! check if device is correctly initialized.");
     UI_assert(device_context != nullptr && "D3D11 device context is null! check if device is correctly initialized.");
     UI_D3D11_Context *d3d_ctx = new UI_D3D11_Context{};
     d3d_ctx->device = device;
     d3d_ctx->device_ctx = device_context;
-    ctx->backend = UI_Render_Backend_Type::D3D11;
+    ctx->renderer = {UI_d3d11_create_texture, UI_d3d11_update, UI_d3d11_render, UI_d3d11_shutdown};
     // Borrowed from the viewer, not available for font allocations.
     ctx->textures[UI_THUMB_ATLAS] = ctx->textures[UI_THUMB_PREVIEW] = true;
 
@@ -242,25 +255,6 @@ void UI_d3d11_init(UI_Context *ctx, ID3D11Device1* device, ID3D11DeviceContext1*
     ctx->backend_context = d3d_ctx;
 }
 
-void UI_d3d11_push_vertex(UI_Context *ctx, UI_Vertex vertex)  {
-    UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
-    UI_assert(ctx->initialized && "UI context wasn't initialized!");
-    UI_assert(ctx->backend == UI_Render_Backend_Type::D3D11 && "Wrong UI render backend initialized.");
-
-    // auto-sorts the vertices by depth so that all can be sent in one draw call
-    if (ctx->vertices.count == 0) {
-        ctx->vertices.push_back(vertex);
-        return;
-    }
-    for (int i = 0; i < ctx->vertices.count; i++) {
-        if (vertex.depth <= ctx->vertices[i].depth) {
-            ctx->vertices.insert(&ctx->vertices[i], vertex);
-            return;
-        }
-    }
-    ctx->vertices.push_front(vertex);
-}
-
 void UI_d3d11_render(UI_Context *ctx) {
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
@@ -291,7 +285,6 @@ void UI_d3d11_render(UI_Context *ctx) {
     d3d_ctx->device_ctx->Unmap(d3d_ctx->constant_buffer, 0);
 
     // upload vertex data
-    ctx->vertices.reverse_order();
     {
         D3D11_MAPPED_SUBRESOURCE mappedResource = {};
         HRESULT hr = d3d_ctx->device_ctx->Map(d3d_ctx->vertex_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource);
@@ -326,7 +319,7 @@ void UI_d3d11_render(UI_Context *ctx) {
     }
 
     texture_array[UI_THUMB_ATLAS] = G->graphics.thumbs.srv;
-    texture_array[UI_THUMB_PREVIEW] = G->viewer.settings_preview_thumbs && G->loaded ? preview.srv : nullptr;
+    texture_array[UI_THUMB_PREVIEW] = G->viewer.prefs.settings_preview_thumbs && G->loaded ? preview.srv : nullptr;
 
     d3d_ctx->device_ctx->PSSetShaderResources(1, UI_MAX_TEXTURES, texture_array); 
     d3d_ctx->device_ctx->PSSetSamplers(0, 1, &d3d_ctx->sampler_state);

@@ -1,4 +1,32 @@
 #pragma once
+#ifndef _WIN32
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+static void *ui_reserve_memory(size_t bytes) {
+#ifdef _WIN32
+    return VirtualAlloc(nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS);
+#else
+    void *p = mmap(nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? nullptr : p;
+#endif
+}
+static bool ui_commit_memory(void *p, size_t bytes) {
+#ifdef _WIN32
+    return VirtualAlloc(p, bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#else
+    return mprotect(p, bytes, PROT_READ | PROT_WRITE) == 0;
+#endif
+}
+static void ui_release_memory(void *p, size_t bytes) {
+#ifdef _WIN32
+    (void)bytes;
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, bytes);
+#endif
+}
 #if defined(_MSC_VER) && !defined(__clang__) && !defined(IMGUI_DEBUG_PARANOID)
 #define MSVC_RUNTIME_CHECKS_OFF      __pragma(runtime_checks("",off))     __pragma(check_stack(off)) __pragma(strict_gs_check(push,off))
 #define MSVC_RUNTIME_CHECKS_RESTORE  __pragma(runtime_checks("",restore)) __pragma(check_stack())    __pragma(strict_gs_check(pop))
@@ -21,7 +49,7 @@ struct Dynarray
 
     // Constructors, destructor
     inline Dynarray()                                       { count = capacity = iter = 0; data = nullptr; }
-    inline Dynarray(const Dynarray<T>& src)                 { count = capacity = iter = 0; data = nullptr; operator=(src); }
+    inline Dynarray(const Dynarray<T>& src) = default;
     // inline Dynarray<T>& operator=(const Dynarray<T>& src) { clear(); resize(src.count); memcpy(data, src.data, (size_t)count * sizeof(T)); return *this; }
     // !IMPORTANT! It is now your responsibility to free this thing. It won't free upon destruct. also horray you can pass this around in functions.
     inline ~Dynarray()                                      {}
@@ -130,14 +158,14 @@ struct StableDynarray
 
     // Constructors, destructor
     inline StableDynarray()                                   		    { count = capacity = iter = 0; data = nullptr; }
-    inline StableDynarray(const StableDynarray<T>& src)                 { count = capacity = iter = 0; data = nullptr; operator=(src); }
+    inline StableDynarray(const StableDynarray<T>& src) = default;
 
     // !IMPORTANT! It is now your responsibility to free this thing. It won't free upon destruct. also horray you can pass this around in functions.
     inline ~StableDynarray()                                      {}
 
     inline void         init_null()                         { count = capacity = iter = reserved_bytes = 0; data = nullptr; }
     inline void         reset_count()                       { count = 0;}
-    inline void         clear()                             { if (data) { count = capacity = reserved_bytes = 0; VirtualFree(data, 0, MEM_RELEASE); data = nullptr;} }
+    inline void clear() { if (data) ui_release_memory(data, reserved_bytes); init_null(); }
     inline void         clear_destruct()                    { for (int n = 0; n < count; n++) data[n].~T(); clear(); }
 
     inline bool         is_empty() const                    { return count == 0; }
@@ -160,7 +188,11 @@ struct StableDynarray
         return new_capacity > sz ? new_capacity : sz;
     }
 	inline uint64_t _round_up_to_page(uint64_t bytes) const {
+#ifdef _WIN32
 		const static uint64_t page_size = 4096;
+#else
+        const static uint64_t page_size = (uint64_t)sysconf(_SC_PAGESIZE);
+#endif
 		uint64_t mask = page_size - 1;
 		if ((bytes & mask) == 0)
 		{
@@ -180,15 +212,15 @@ struct StableDynarray
 		count = reserved_bytes = capacity = iter = 0;
 		data = nullptr;
 
-        T* new_data = (T*)VirtualAlloc(0, new_reserve_bytes, MEM_RESERVE, PAGE_NOACCESS);
+        T* new_data = (T*)ui_reserve_memory(new_reserve_bytes);
 		reserved_bytes = new_reserve_bytes;
         if (!new_data) throw std::bad_alloc();
 
 		uint64_t new_capacity_bytes = new_capacity * sizeof(T);
 		uint64_t commit_bytes = _round_up_to_page(new_capacity_bytes);
 
-        if (commit_bytes > reserved_bytes || !VirtualAlloc(new_data, commit_bytes, MEM_COMMIT, PAGE_READWRITE)) {
-            VirtualFree(new_data, 0, MEM_RELEASE);
+        if (commit_bytes > reserved_bytes || !ui_commit_memory(new_data, commit_bytes)) {
+            ui_release_memory(new_data, reserved_bytes);
             reserved_bytes = 0;
             throw std::bad_alloc();
         }
@@ -211,7 +243,7 @@ struct StableDynarray
 
 
 		char* data_bytes = (char*)data;
-        if (!VirtualAlloc(data_bytes + current_bytes, new_bytes - current_bytes, MEM_COMMIT, PAGE_READWRITE)) throw std::bad_alloc();
+        if (!ui_commit_memory(data_bytes + current_bytes, new_bytes - current_bytes)) throw std::bad_alloc();
 		capacity = new_capacity;
 	}
 
@@ -342,6 +374,7 @@ Dynarray<String8> w_tokenize(const String8 str)
 }
 
 
+#ifdef _WIN32
 void*walloc(size_t size) {
 	//return malloc(size);
 	return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -351,3 +384,4 @@ void wfree(void* address) {
 	//free(address);
 	VirtualFree(address, 0, MEM_RELEASE);
 }
+#endif

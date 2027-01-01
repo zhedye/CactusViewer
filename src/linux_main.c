@@ -3,6 +3,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
+#include <GL/glx.h>
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
@@ -18,23 +19,46 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 #include "viewer/viewer.c"
+#include "viewer/ui.c"
+#include "render/opengl.h"
+#include "viewer/preferences.c"
 #include "viewer/decode.c"
 
 static ViewerState app;
+static CvControls controls;
+static bool entering_path, path_error;
+static char input_path[4096];
 static int turn, width = 1000, height = 720;
 static bool loading, help, inspect, scrubbing;
 static double zoom = 1, pan_x, pan_y;
 static int fit = CV_Contain, mouse_x, mouse_y;
 static void reset_view(int mode);
 
+static void linux_defaults(void)
+{
+    app = viewer_defaults(true, false);
+    app.pause_on_step = true;
+    app.prefs.settings_resetzoom = 1;
+    app.prefs.settings_resetpos = 2;
+    app.prefs.settings_calculate_histograms = true;
+    const float background[4] = {24/255.f, 27/255.f, 30/255.f, 0};
+    memcpy(app.prefs.bg_color, background, sizeof background);
+    for (int i = 0; i < 3; ++i)
+    {
+        app.prefs.checkerboard_color_1[i] = 100/255.f;
+        app.prefs.checkerboard_color_2[i] = 140/255.f;
+    }
+}
+
+#include "os/linux_preferences.c"
 #include "os/linux_loader.c"
+#include "os/glx.c"
 #include "render/x11.c"
 #include "os/linux_x11.c"
 
 int main(int argc, char **argv)
 {
-    app = viewer_defaults(true, false);
-    app.pause_on_step = true;
+    linux_defaults();
     heic_init();
     if (argc > 1 && !strcmp(argv[1], "--check"))
     {
@@ -55,8 +79,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "CactusViewer needs an X11 or XWayland display.\n");
         return 1;
     }
-    window =
-        XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, width, height, 0, 0, 0x181b1e);
+    if (!create_gl_window(width, height)) {
+        fprintf(stderr, "CactusViewer needs OpenGL 3.3 and a double-buffered GLX visual.\n");
+        destroy_gl_window();
+        XCloseDisplay(display);
+        return 1;
+    }
+    load_settings();
     XClassHint hint = {"cactus", "CactusViewer"};
     XSetClassHint(display, window, &hint);
     close_atom = atom("WM_DELETE_WINDOW");
@@ -68,7 +97,6 @@ int main(int argc, char **argv)
     XSelectInput(display, window,
                  ExposureMask | StructureNotifyMask | KeyPressMask | ButtonPressMask |
                      ButtonReleaseMask | PointerMotionMask);
-    gc = XCreateGC(display, window, 0, NULL);
     resize(width, height);
     jobs.fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     pthread_t thread;
@@ -77,6 +105,7 @@ int main(int argc, char **argv)
     if (argc > 1)
         open_path(argv[1]);
     XMapWindow(display, window);
+    if (app.prefs.settings_start_in_fullscreen) linux_fullscreen();
     const ViewerLoop loop = {linux_pump, linux_prepare, linux_present, linux_finish};
     viewer_run(&app, &linux_platform, &loop);
 
@@ -85,6 +114,7 @@ int main(int argc, char **argv)
     pthread_cond_signal(&jobs.wake);
     pthread_mutex_unlock(&jobs.lock);
     pthread_join(thread, NULL);
+    save_settings();
     free(jobs.pending);
     free(jobs.preview);
     release(jobs.result);
@@ -92,8 +122,7 @@ int main(int argc, char **argv)
     clear_folder(folder);
     release(picture);
     XDestroyImage(surface);
-    XFreeGC(display, gc);
-    XDestroyWindow(display, window);
+    destroy_gl_window();
     XCloseDisplay(display);
     return 0;
 }

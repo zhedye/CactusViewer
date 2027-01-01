@@ -4,7 +4,7 @@
 static bool win_pump()
 {
     if (!Running) return false;
-    mouse_detection = WH - 170 - 60 * (G->viewer.anim_frames > 1) - (3 + THUMBS_DIM) * G->viewer.settings_preview_thumbs;
+    mouse_detection = WH - 170 - 60 * (G->viewer.anim_frames > 1) - (3 + THUMBS_DIM) * G->viewer.prefs.settings_preview_thumbs;
     SwitchToFiber(G->message_loop_fiber);
     UI_begin_frame(G->ui, 60);
     UI_check_mouse();
@@ -75,12 +75,11 @@ static bool win_finish(int)
 int wmain(int argc, wchar_t **argv) {
     heic_init(); // Initialize shared decoder tables before either worker starts.
 
-#ifdef _WIN32
-#include <fileapi.h>
-    const char *appdata = getenv("APPDATA");
-    std::string settings_dir = std::string(appdata ? appdata : ".") + "\\CactusViewer";
-    APPDATA_FOLDER = &settings_dir[0];
-    CreateDirectoryA(APPDATA_FOLDER, NULL);
+    const wchar_t *appdata = _wgetenv(L"APPDATA");
+    if (appdata && *appdata) {
+        APPDATA_FOLDER = std::wstring(appdata) + L"\\CactusViewer";
+        CreateDirectoryW(APPDATA_FOLDER.c_str(), nullptr);
+    }
     
     // Initialize debug logging
     debug_log_init();
@@ -88,12 +87,7 @@ int wmain(int argc, wchar_t **argv) {
     wchar_t exe[1024];
     DWORD length = GetModuleFileNameW(nullptr, exe, array_size(exe));
     if (length && length < array_size(exe)) DLOG_WSTR(INIT, "Executable", exe);
-    DLOG_INIT("APPDATA_FOLDER: %s", APPDATA_FOLDER);
-    
-#else
-    APPDATA_FOLDER = "./";
-    // TODO(): Store exe folder and current working directory for other platforms.
-#endif
+    DLOG_WSTR(INIT, "APPDATA_FOLDER", APPDATA_FOLDER.c_str());
 
 	DLOG_INIT("Converting thread to fiber");
 	G->main_loop_fiber =  ConvertThreadToFiber(NULL);
@@ -108,7 +102,7 @@ int wmain(int argc, wchar_t **argv) {
     DLOG_INIT("Calling init_all()");
     init_all();
     DLOG_INIT("init_all() completed");
-	if (G->settings_start_in_fullscreen) {
+	if (G->viewer.prefs.settings_start_in_fullscreen) {
 		DLOG_INIT("Entering fullscreen mode (from settings)");
 		enter_fullscreen(hwnd);
 	}

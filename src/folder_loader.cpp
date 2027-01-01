@@ -115,7 +115,7 @@ static void stop_thumbnails() {
 }
 
 static void start_thumbnails() {
-    if (!G->viewer.settings_preview_thumbs || !G->files.Count) {
+    if (!G->viewer.prefs.settings_preview_thumbs || !G->files.Count) {
         if (G->thumb_worker) cancel_thumbnails = true;
         else if (thumbs.first >= 0) stop_thumbnails();
         if (G->graphics.thumbs.srv) {
@@ -219,8 +219,8 @@ struct FolderScan {
     bool complete = false;
 
     FolderScan(const wchar_t *input, bool is_dir)
-        : path(absolute_path(input)), directory(is_dir), sort(G->settings_sort),
-          filepilot(G->settings_sort_filepilot) {}
+        : path(absolute_path(input)), directory(is_dir), sort(G->viewer.prefs.settings_sort),
+          filepilot(G->viewer.prefs.settings_sort_filepilot) {}
     ~FolderScan() { files.clear(); }
 };
 

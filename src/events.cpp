@@ -57,6 +57,11 @@ static void set_framebuffer_size(Graphics *ctx, iv2 size);
 
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
     Keys *K = &G->keys;
+    // Bare F10 is a system key. Leave Alt shortcuts to DefWindowProc.
+    if (wParam == VK_F10 && !(lParam & (1L << 29))) {
+        if (message == WM_SYSKEYDOWN) message = WM_KEYDOWN;
+        if (message == WM_SYSKEYUP) message = WM_KEYUP;
+    }
     
     switch (message) {
         case WM_CLOSE:

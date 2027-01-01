@@ -1,6 +1,7 @@
 #pragma once
 #include "main.h"
 #include "viewer/viewer.c"
+#include "viewer/ui.c"
 #include "ui_core.h"
 #include "structs.h"
 #include "shaders.hlsl"
@@ -8,7 +9,9 @@
 
 #include "ui_platform_win32.cpp"
 #include "ui_d3d11.cpp"
+static void UI_request_frame() { G->force_loop = true; }
 #include "ui_core.cpp"
+#include "ui_canvas.cpp"
 #include "web_anim.cpp"
 
 #include "gui.cpp"
@@ -399,7 +402,7 @@ static Shader_Constants_Main set_main_shader_constants() {
 	result.aspect_wnd = G->graphics.aspect_wnd;
 	result.scale = G->scale;
 	result.position = G->position / v2(WW, -WH) * 2;
-	result.pixel_grid = (G->viewer.nearest_filtering && (G->truescale > 5) && G->viewer.pixel_grid) ? 1 : 0;
+	result.pixel_grid = (G->viewer.prefs.nearest_filtering && (G->truescale > 5) && G->viewer.prefs.pixel_grid) ? 1 : 0;
 	result.true_scale = G->truescale;
 	result.image_dim = v2(G->graphics.main_image.w, G->graphics.main_image.h);
 	result.window = v2(WW, WH);
@@ -508,128 +511,8 @@ static void init_logo_image() {
 	G->graphics.logo_image = create_texture(minilogo, 50, 53, false);
 }
 
-static void save_settings() {
-    char buffer[0x400];
-    snprintf(buffer, sizeof(buffer), "%s\\config.json", APPDATA_FOLDER);
-    cJSON *config_file = cJSON_CreateObject();
-    if (config_file) {
-	cJSON *j_checkboard_color_1 = cJSON_CreateArray();
-	cJSON_AddItemToArray(j_checkboard_color_1, cJSON_CreateNumber(checkerboard_color_1[0]));
-	cJSON_AddItemToArray(j_checkboard_color_1, cJSON_CreateNumber(checkerboard_color_1[1]));
-	cJSON_AddItemToArray(j_checkboard_color_1, cJSON_CreateNumber(checkerboard_color_1[2]));
-	cJSON *j_checkboard_color_2 = cJSON_CreateArray();
-	cJSON_AddItemToArray(j_checkboard_color_2, cJSON_CreateNumber(checkerboard_color_2[0]));
-	cJSON_AddItemToArray(j_checkboard_color_2, cJSON_CreateNumber(checkerboard_color_2[1]));
-	cJSON_AddItemToArray(j_checkboard_color_2, cJSON_CreateNumber(checkerboard_color_2[2]));
-	cJSON *j_bg_color = cJSON_CreateArray();
-	cJSON_AddItemToArray(j_bg_color, cJSON_CreateNumber(bg_color[0]));
-	cJSON_AddItemToArray(j_bg_color, cJSON_CreateNumber(bg_color[1]));
-	cJSON_AddItemToArray(j_bg_color, cJSON_CreateNumber(bg_color[2]));
-	cJSON_AddItemToArray(j_bg_color, cJSON_CreateNumber(bg_color[3]));
-
-	cJSON_AddItemToObject(config_file, "settings_resetpos", cJSON_CreateNumber(G->settings_resetpos));
-    cJSON_AddItemToObject(config_file, "settings_resetzoom", cJSON_CreateNumber(G->settings_resetzoom));
-	cJSON_AddItemToObject(config_file, "checkerboard_color_1", j_checkboard_color_1);
-	cJSON_AddItemToObject(config_file, "checkerboard_color_2", j_checkboard_color_2);
-	cJSON_AddItemToObject(config_file, "bg_color", j_bg_color);
-    cJSON_AddItemToObject(config_file, "settings_autoplayGIFs", cJSON_CreateBool(G->viewer.settings_autoplayGIFs));
-    cJSON_AddItemToObject(config_file, "settings_movementmag", cJSON_CreateNumber(G->settings_movementmag));
-    cJSON_AddItemToObject(config_file, "settings_shiftslowmag", cJSON_CreateNumber(G->settings_shiftslowmag));
-    cJSON_AddItemToObject(config_file, "settings_movementinvert", cJSON_CreateBool(G->settings_movementinvert));
-    cJSON_AddItemToObject(config_file, "nearest_filtering", cJSON_CreateBool(G->viewer.nearest_filtering));
-    cJSON_AddItemToObject(config_file, "pixel_grid", cJSON_CreateBool(G->viewer.pixel_grid));
-    cJSON_AddItemToObject(config_file, "settings_sort", cJSON_CreateBool(G->settings_sort));
-    cJSON_AddItemToObject(config_file, "settings_sort_filepilot", cJSON_CreateBool(G->settings_sort_filepilot));
-    cJSON_AddItemToObject(config_file, "settings_exif", cJSON_CreateBool(G->settings_exif));
-    cJSON_AddItemToObject(config_file, "settings_hide_status_fullscreen", cJSON_CreateBool(G->settings_hide_status_fullscreen));
-    cJSON_AddItemToObject(config_file, "settings_start_in_fullscreen", cJSON_CreateBool(G->settings_start_in_fullscreen));
-    cJSON_AddItemToObject(config_file, "settings_dont_resize", cJSON_CreateBool(G->settings_dont_resize));
-    cJSON_AddItemToObject(config_file, "settings_selected_theme", cJSON_CreateNumber(G->settings_selected_theme));
-    cJSON_AddItemToObject(config_file, "settings_calculate_histograms", cJSON_CreateBool(G->settings_calculate_histograms));
-    cJSON_AddItemToObject(config_file, "settings_preview_thumbs", cJSON_CreateBool(G->viewer.settings_preview_thumbs));
-    cJSON_AddItemToObject(config_file, "settings_esc_to_quit", cJSON_CreateBool(G->settings_esc_to_quit));
-    cJSON_AddItemToObject(config_file, "settings_hide_status_with_gui", cJSON_CreateBool(G->settings_hide_status_with_gui));
-    cJSON_AddItemToObject(config_file, "settings_always_show_gui", cJSON_CreateBool(G->settings_always_show_gui));
-    cJSON_AddItemToObject(config_file, "settings_newfilezoom", cJSON_CreateNumber(G->settings_newfilezoom));
-    cJSON_AddItemToObject(config_file, "settings_copy_color_format", cJSON_CreateNumber(G->settings_copy_color_format));
-    cJSON_AddItemToObject(config_file, "settings_copy_color_enclose_type", cJSON_CreateNumber(G->settings_copy_color_enclose_type));
-    cJSON_AddItemToObject(config_file, "settings_copy_color_include_alpha", cJSON_CreateBool(G->settings_copy_color_include_alpha));
-    cJSON_AddItemToObject(config_file, "settings_copy_color_normalize_rgb", cJSON_CreateBool(G->settings_copy_color_normalize_rgb));
-        char *json = cJSON_Print(config_file);
-        if (json) {
-            FILE *file = fopen(buffer, "wb");
-            if (file) {
-                fputs(json, file);
-                fclose(file);
-            }
-            cJSON_free(json);
-        }
-        cJSON_Delete(config_file);
-    }
-}
-
-static void load_settings() {
-    char buffer[0x400];
-    snprintf(buffer, sizeof(buffer), "%s\\config.json", APPDATA_FOLDER);
-    std::unique_ptr<FILE, decltype(&fclose)> file(fopen(buffer, "rb"), fclose);
-    if (file) {
-        if (fseek(file.get(), 0, SEEK_END)) return;
-        long size = ftell(file.get());
-        if (size <= 0 || size > 1024 * 1024 || fseek(file.get(), 0, SEEK_SET)) return;
-        std::vector<char> data(size);
-        if (fread(data.data(), 1, size, file.get()) != (size_t)size) return;
-        cJSON *config_file = cJSON_ParseWithLength(data.data(), size);
-        if (!config_file) return;
-        cJSON *item = nullptr;
-        auto read_color = [&](const char *key, float *values, int count) {
-            cJSON *arr = cJSON_GetObjectItemCaseSensitive(config_file, key);
-            if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) != count) return;
-            for (int i = 0; i < count; ++i)
-                if (!cJSON_IsNumber(cJSON_GetArrayItem(arr, i))) return;
-            for (int i = 0; i < count; ++i)
-                values[i] = (float)cJSON_GetArrayItem(arr, i)->valuedouble;
-        };
-        read_color("checkerboard_color_1", checkerboard_color_1, 3);
-        read_color("checkerboard_color_2", checkerboard_color_2, 3);
-        read_color("bg_color", bg_color, 4);
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_resetpos"); 					if (item) G->settings_resetpos = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_resetzoom"); 				if (item) G->settings_resetzoom = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_autoplayGIFs"); 				if (item) G->viewer.settings_autoplayGIFs = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_movementmag"); 				if (item) G->settings_movementmag = item->valuedouble;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_shiftslowmag"); 				if (item) G->settings_shiftslowmag = item->valuedouble;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_movementinvert"); 			if (item) G->settings_movementinvert = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "nearest_filtering"); 					if (item) G->viewer.nearest_filtering = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "pixel_grid"); 						if (item) G->viewer.pixel_grid = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_sort"); 						if (item) G->settings_sort = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_sort_filepilot"); 			if (item) G->settings_sort_filepilot = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_exif"); 						if (item) G->settings_exif = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_hide_status_fullscreen"); 	if (item) G->settings_hide_status_fullscreen = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_start_in_fullscreen"); 		if (item) G->settings_start_in_fullscreen = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_dont_resize"); 				if (item) G->settings_dont_resize = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_selected_theme"); 			if (item) G->settings_selected_theme = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_calculate_histograms"); 		if (item) G->settings_calculate_histograms = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_preview_thumbs"); 			if (item) G->viewer.settings_preview_thumbs = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_esc_to_quit"); 				if (item) G->settings_esc_to_quit = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_hide_status_with_gui"); 		if (item) G->settings_hide_status_with_gui = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_always_show_gui"); 			if (item) G->settings_always_show_gui = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_newfilezoom"); 				if (item) G->settings_newfilezoom = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_copy_color_format"); 		if (item) G->settings_copy_color_format = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_copy_color_enclose_type"); 	if (item) G->settings_copy_color_enclose_type = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_copy_color_include_alpha"); 	if (item) G->settings_copy_color_include_alpha = item->valueint;
-		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_copy_color_normalize_rgb"); 	if (item) G->settings_copy_color_normalize_rgb = item->valueint;
-        // Combo widgets index their label arrays directly.
-        auto validate = [](int& index, int count) {
-            if (index < 0 || index >= count) index = 0;
-        };
-        validate(G->settings_selected_theme, UI_Theme_Count);
-        validate(G->settings_resetpos, 3);
-        validate(G->settings_resetzoom, 5);
-        validate(G->settings_newfilezoom, 2);
-        validate(G->settings_copy_color_format, 3);
-        validate(G->settings_copy_color_enclose_type, 4);
-        cJSON_Delete(config_file);
-    }
-}
+#include "viewer/preferences.c"
+#include "os/windows_preferences.cpp"
 
 static uint64_t win_clock_ms() { return GetTickCount64(); }
 static void center_window() {
@@ -715,19 +598,6 @@ static void init_all() {
 	DLOG_INIT("Initializing logo image");
 	init_logo_image();
 
-	bg_color[0] = 0.15;
-	bg_color[1] = 0.15;
-	bg_color[2] = 0.15;
-	bg_color[3] = 0;
-	float c1 = 0.16;
-	float c2 = 0.1;
-	checkerboard_color_1[0] = c1;
-	checkerboard_color_1[1] = c1;
-	checkerboard_color_1[2] = c1;
-	checkerboard_color_2[0] = c2;
-	checkerboard_color_2[1] = c2;
-	checkerboard_color_2[2] = c2;
-
 	Checkerboard_size = 250;
 
 	RGBAflags[0] = 1;
@@ -735,10 +605,6 @@ static void init_all() {
 	RGBAflags[2] = 1;
 	RGBAflags[3] = 1;
     G->alert.expires_at_ms = 0;
-	G->viewer.settings_autoplayGIFs = true;
-	G->settings_movementmag = 2;
-	G->settings_shiftslowmag = 9;
-
 	G->hue = 0;
 	G->saturation = 1;
 	G->contrast = 1;
@@ -759,9 +625,10 @@ static void init_all() {
     G->paint_mode_toggled = false;
 
 	DLOG_INIT("Loading settings");
+    G->viewer.prefs.zoom_factor = 1.1f;
 	load_settings();
 
-    //	BOOL USE_DARK_MODE = G->settings_selected_theme != UI_Theme_Light;
+    //	BOOL USE_DARK_MODE = G->viewer.prefs.settings_selected_theme != UI_Theme_Light;
     //	BOOL SET_IMMERSIVE_DARK_MODE_SUCCESS = SUCCEEDED(DwmSetWindowAttribute(
     //		hwnd, DWMWINDOWATTRIBUTE::DWMWA_USE_IMMERSIVE_DARK_MODE,
     //		&USE_DARK_MODE, sizeof(USE_DARK_MODE)));
@@ -922,7 +789,7 @@ static void apply_scale(float true_scale)
 }
 
 static void refresh_display() {
-    if (G->settings_dont_resize || is_fullscreen(hwnd)) return;
+    if (G->viewer.prefs.settings_dont_resize || is_fullscreen(hwnd)) return;
     v2 display_size = v2(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
     float aspect = (float)G->graphics.main_image.w / G->graphics.main_image.h;
     // printf("%i %i", Display.w, Display.h);
@@ -945,37 +812,17 @@ static void win_fit_image(ViewerFit mode)
 	G->req_truescale = (float)viewer_scale(mode, WW, WH, G->graphics.main_image.w, G->graphics.main_image.h);
 	G->files[G->viewer.current_file_index].scaled = true;
 }
-static void fit_image_in() { win_fit_image(CV_Contain); }
-static void fit_image_w()  { win_fit_image(CV_Width); }
-static void fit_image_h()  { win_fit_image(CV_Height); }
-static void fit_image_1()  { win_fit_image(CV_Actual); }
 
 static void apply_settings() {
-	bool dont_apply_scale = false;
-    switch (G->settings_resetzoom) {
-    case 0: dont_apply_scale = true; break;
-    case 1: // Save zoom for each file
-		if (G->files[G->viewer.current_file_index].scaled)
-            G->req_truescale = G->files[G->viewer.current_file_index].scale;
-		else // use new file setting
-		{
-			switch (G->settings_newfilezoom)
-			{
-			case 0: fit_image_in(); break;
-			case 1: fit_image_1(); break;
-			}
-		}
-        break;
-    case 2: fit_image_w(); break;
-    case 3: fit_image_h(); break;
-    case 4: fit_image_1();break;
-    default: break;
-    }
-    switch (G->settings_resetpos) {
+    const auto &file = G->files[G->viewer.current_file_index];
+    ViewerFit mode = viewer_open_fit(&G->viewer.prefs, file.scaled);
+    if (mode == CV_RestoreZoom) G->req_truescale = file.scale;
+    else if (mode != CV_KeepZoom) win_fit_image(mode);
+    switch (G->viewer.prefs.settings_resetpos) {
     case 0: // Persistent position across all files
         break;
     case 1: // Save position for each file
-        G->position = G->files[G->viewer.current_file_index].pos;
+        G->position = file.pos;
         break;
     case 2: // Reset to center
         G->position = v2(0, 0);
@@ -983,7 +830,7 @@ static void apply_settings() {
     default:
         break;
     }
-	if (!dont_apply_scale)
+	if (mode != CV_KeepZoom)
 		apply_scale(G->req_truescale);
 }
 #include <d3d11.h>
@@ -1862,7 +1709,10 @@ static void reset_image_edit() {
 	G->blur_scale = 0.001;
 }
 
+#include "os/windows_ui.cpp"
+
 static void update_gui() {
+    win_controls();
     if (!alert_timeout(GetTickCount64())) G->alert.expires_at_ms = 0;
 	UI_Context* ctx = G->ui;
 
@@ -1875,10 +1725,10 @@ static void update_gui() {
 
 	u32 status_bar_height = 0;
 	bool fullscreen = is_fullscreen(hwnd);
-	bool draw_status = !fullscreen || (fullscreen && !G->settings_hide_status_fullscreen);
-	if (!G->show_gui && G->settings_hide_status_with_gui)
+	bool draw_status = !fullscreen || (fullscreen && !G->viewer.prefs.settings_hide_status_fullscreen);
+	if (!G->show_gui && G->viewer.prefs.settings_hide_status_with_gui)
 		draw_status = false;
-	if (G->settings_always_show_gui)
+	if (G->viewer.prefs.settings_always_show_gui)
 		draw_status = true;
 
 	if (draw_status) {
@@ -2032,28 +1882,28 @@ static void update_gui() {
 				UI_text(theme->text_reg_light, G->ui_font, 13, "B : %i", b);
 				UI_text(theme->text_reg_light, G->ui_font, 13, "A : %i", a);
                 char color_str[64];
-                bool copy_alpha = G->settings_copy_color_include_alpha;
-                if (G->settings_copy_color_format == 0) {
+                bool copy_alpha = G->viewer.prefs.settings_copy_color_include_alpha;
+                if (G->viewer.prefs.settings_copy_color_format == 0) {
                     // Hex
                     if (copy_alpha) sprintf(color_str, "#%02X%02X%02X%02X", r, g, b, a);
                     else            sprintf(color_str, "#%02X%02X%02X", r, g, b);
                 } else {
-                    int32_t t = G->settings_copy_color_enclose_type;
+                    int32_t t = G->viewer.prefs.settings_copy_color_enclose_type;
                     char e0 = t == 0 ? '(' : t == 1 ? '[' : t == 2 ? '{' : ' ';
                     char e1 = t == 0 ? ')' : t == 1 ? ']' : t == 2 ? '}' : '\0';
                     char alpha_str[16] = "";
-                    if (G->settings_copy_color_format == 1) {
+                    if (G->viewer.prefs.settings_copy_color_format == 1) {
                         // RGB
                         if (copy_alpha) {
-                            if (G->settings_copy_color_normalize_rgb) sprintf(alpha_str, ", %.4f", px.a);
+                            if (G->viewer.prefs.settings_copy_color_normalize_rgb) sprintf(alpha_str, ", %.4f", px.a);
                             else                                      sprintf(alpha_str, ", %d", a);
                         }
-                        if (G->settings_copy_color_normalize_rgb)
+                        if (G->viewer.prefs.settings_copy_color_normalize_rgb)
                             sprintf(color_str, "%c%.4f, %.4f, %.4f%s%c", e0, px.r, px.g, px.b, alpha_str, e1);
                         else
                             sprintf(color_str, "%c%d, %d, %d%s%c", e0, r, g, b, alpha_str, e1);
 
-                    } else if (G->settings_copy_color_format == 2) {
+                    } else if (G->viewer.prefs.settings_copy_color_format == 2) {
                         // HSV
                         if (copy_alpha) sprintf(alpha_str, ", %.4f", px.a);
                         u32 rgb = UI_v4_to_u32(px);
@@ -2103,7 +1953,7 @@ static void update_gui() {
 		theme->text_reg_main,
 		theme->bg_main_2_d
 	};
-	checkbox_default.border = G->settings_selected_theme == UI_Theme_Polar_White ? 0.5 : 2;
+	checkbox_default.border = G->viewer.prefs.settings_selected_theme == UI_Theme_Polar_White ? 0.5 : 2;
 	checkbox_default.font = G->ui_font;
 	checkbox_default.font_size = font_size_btn;
 	checkbox_default.roundness = 4;
@@ -2196,7 +2046,7 @@ static void update_gui() {
 		UI_edit_paint_panel(&image_value_style);
 	}
 
-	if ((G->show_gui || popup_open) || G->settings_always_show_gui) {
+	if ((G->show_gui || popup_open) || G->viewer.prefs.settings_always_show_gui) {
 		popup_open = false;
 
 		UI_Block *main_bar = UI_push_block(ctx, 0);
@@ -2248,7 +2098,7 @@ static void update_gui() {
 						histogram_style.checkbox_style = checkbox_default;
 						histogram_style.color_frame_bg = theme->bg_sub;
 
-						UI_set_disabled_defer((!G->settings_calculate_histograms || !G->graphics.main_image.has_histo))
+						UI_set_disabled_defer((!G->viewer.prefs.settings_calculate_histograms || !G->graphics.main_image.has_histo))
 						{
 							popup_open |= UI_histogram(&histogram_style, "histogram");
 						}
@@ -2271,31 +2121,6 @@ static void update_gui() {
 						UI_checkbox(&checkbox_default, (bool *) & RGBAflags[1], "G"); UI_tooltip("Toggle green channel");
 						UI_checkbox(&checkbox_default, (bool *) & RGBAflags[2], "B"); UI_tooltip("Toggle blue channel");
 						UI_checkbox(&checkbox_default, (bool *) & RGBAflags[3], "A"); UI_tooltip("Toggle alpha channel");
-					}
-					UI_push_parent_defer(ctx, UI_bar(axis_y))
-					{
-						UI_get_current_parent(ctx)->style.layout.spacing = v2(5);
-						btn_default.size = v2(50, 19);
-						if (UI_button(&btn_default, "fit in")) {
-							G->position = v2(0, 0);
-							fit_image_in();
-							send_signal(G->signals.update_truescale);
-						}
-						UI_tooltip("Fit image within window size");
-						if (UI_button(&btn_default, "fit W")) {
-							fit_image_w();
-							send_signal(G->signals.update_truescale);
-						}
-						UI_tooltip("Zoom image to fit its width to the window width");
-						if (UI_button(&btn_default, "fit H")) {
-							fit_image_h();
-							send_signal(G->signals.update_truescale);
-						}
-						UI_tooltip("Zoom image to fit its height to the window height");
-						if (UI_button(&btn_default, "1:1")) {
-							fit_image_1();
-							send_signal(G->signals.update_truescale);
-						}
 					}
 				}
 
@@ -2350,23 +2175,6 @@ static void update_gui() {
 					}
 
 					slider_style.logarithmic = false;
-					UI_push_parent_defer(ctx, UI_bar(axis_x))
-					{
-						UI_get_current_parent(ctx)->style.layout.spacing = v2(5);
-						UI_Button_Style style = btn_default;
-						style.size = v2(75, 42);
-						UI_set_disabled_defer((G->files.Count == 0) || G->scanning_folder || !(G->viewer.current_file_index > 0)) {
-							if (UI_button(&style, "<< Prev")) {
-								send_signal(G->signals.prev_image);
-							}
-						}
-						UI_set_disabled_defer((G->files.Count == 0) || G->scanning_folder || !(G->viewer.current_file_index < G->files.Count - 1)) {
-							if (UI_button(&style, "Next >>")) {
-								send_signal(G->signals.next_image);
-							}
-						}
-
-					}
 					float file = G->viewer.current_file_index;
 					slider_style.string[0] = 0;
 					slider_style.col_text = {
@@ -2417,118 +2225,8 @@ static void update_gui() {
                         UI_tooltip("Delete current image (Del)");
                     }
 				}
-
-				UI_Block *right_menu = UI_push_block(ctx);
-				right_menu->style.size[axis_x] = { UI_Size_t::sum_of_children, 0, 1 };
-				right_menu->style.size[axis_y] = { UI_Size_t::sum_of_children, 0, 1 };
-				right_menu->style.color[c_background] = theme->bg_main_0;
-				right_menu->style.layout.padding = v2(8);
-				right_menu->style.layout.spacing = v2(5, 3);
-				right_menu->style.layout.axis = axis_y;
-				right_menu->style.roundness = v4(8);
-				right_menu->flags |= UI_Block_Flags_draw_background;
-				right_menu->hash = UI_hash_djb2(ctx, "right_menu");
-				G->check_mouse_hashes.push_back(right_menu->hash);
-				UI_push_parent_defer(ctx, right_menu)
-				{
-					UI_push_parent_defer(ctx, UI_bar(axis_x))
-					{
-						UI_get_current_parent(ctx)->style.layout.spacing = v2(5);
-						UI_Button_Style style = btn_default;
-						style.size = v2(62.5, 20);
-						style.font_size -= 2;
-						if (UI_button(&style, "Rotate L")) {
-							G->graphics.main_image.orientation++;
-							iv2 prev_a = G->crop_a;
-							iv2 prev_b = G->crop_b;
-							G->crop_a = iv2(prev_a.y, G->graphics.main_image.w - prev_b.x);
-							G->crop_b = iv2(prev_b.y, G->graphics.main_image.w - prev_a.x);
-							swap(int, G->graphics.main_image.w, G->graphics.main_image.h);
-						}
-						UI_tooltip("rotate image 90 degrees anticlockwise (doesn't change original file)");
-						if (UI_button(&style, "Rotate R")) {
-							G->graphics.main_image.orientation--;
-							iv2 prev_a = G->crop_a;
-							iv2 prev_b = G->crop_b;
-							G->crop_a = iv2(G->graphics.main_image.h - prev_b.y, prev_a.x);
-							G->crop_b = iv2(G->graphics.main_image.h - prev_a.y, prev_b.x);
-							swap(int, G->graphics.main_image.w, G->graphics.main_image.h);
-						}
-						UI_tooltip("rotate image 90 degrees clockwise (doesn't change original file)");
-						G->graphics.main_image.orientation = clamp_circular(G->graphics.main_image.orientation, 0, 3);
-					}
-					UI_push_parent_defer(ctx, UI_bar(axis_y))
-					{
-						UI_get_current_parent(ctx)->style.layout.spacing = v2(5);
-						UI_push_parent_defer(ctx, UI_bar(axis_x))
-						{
-							UI_get_current_parent(ctx)->style.layout.spacing = v2(19);
-							UI_push_parent_defer(ctx, UI_bar(axis_y))
-							{
-								UI_checkbox(&checkbox_default, &G->viewer.nearest_filtering, "nrst");
-								UI_tooltip("Toggle between nearest-neighbor and linear filtering");
-								if (!G->viewer.nearest_filtering) UI_set_disabled(true);
-								UI_checkbox(&checkbox_default, &G->viewer.pixel_grid, "grid");
-								UI_tooltip("Show pixel grid");
-								UI_reset_disabled();
-							}
-
-							UI_set_disabled_defer(false) {
-								static u32 tmp_bg_color = UI_v4_to_u32(v4(bg_color));
-								UI_push_parent_defer(ctx, UI_bar(axis_y))
-								{
-									UI_Block* bar = UI_get_current_parent(ctx);
-									bar->style.layout.spacing = v2(3);
-									picker_style.button_size = v2(65, 40);
-									popup_open |= UI_color_picker(&picker_style, &tmp_bg_color, true, 15);
-									UI_tooltip("Set background color");
-									v4 new_bg_color = UI_u32_to_v4(tmp_bg_color);
-									bg_color[0] = new_bg_color[0];
-									bg_color[1] = new_bg_color[1];
-									bg_color[2] = new_bg_color[2];
-									bg_color[3] = new_bg_color[3];
-								}
-							}
-						}
-						UI_push_parent_defer(ctx, UI_bar(axis_x))
-						{
-							UI_get_current_parent(ctx)->style.layout.spacing = v2(5);
-							UI_Button_Style style = btn_default;
-							style.color_bg.base = theme->pos_btn_0;
-							style.color_bg.hot = theme->pos_btn_1;
-							style.color_bg.active = theme->pos_btn_2;
-							v2 btn_size = v2(50, 25);
-							UI_set_disabled_defer(false) {
-								style.size = btn_size;
-								if (UI_button(&style, "open")) {
-									file_open_dialogue();
-								}
-								UI_tooltip("Open image file");
-								style = btn_default;
-								style.size = btn_size;
-								if (UI_button(&style, "config")) {
-									G->settings_visible = true;
-									G->viewer.exif_data_visible = false;
-								}
-								UI_tooltip("Open settings menu");
-							}
-							style.size = v2(20, 25);
-							UI_set_disabled_defer(!G->graphics.main_image.has_exif) {
-								if (UI_button(&style, "i")) {
-									G->viewer.exif_data_visible = true;
-									G->settings_visible = false;
-								}
-								if (!G->graphics.main_image.has_exif)
-									UI_tooltip("No EXIF metadata found on this image!");
-								else
-									UI_tooltip("Open image EXIF metadata");
-							}
-
-						}
-					}
-				}
 			}
-			if (G->files.Count && G->viewer.settings_preview_thumbs) {
+			if (G->files.Count && G->viewer.prefs.settings_preview_thumbs) {
 				i32 thumb_dim = THUMBS_DIM;
 				UI_Block *thumbs_bar = UI_push_block(ctx);
 				thumbs_bar->style.size[axis_x] = { UI_Size_t::pixels, f32(WW), 1 };
@@ -2831,34 +2529,8 @@ static void update_gui() {
 				UI_text(theme->text_reg_main, G->ui_font, 12,"Reload current folder, and scan for new files in it.");
 			}
 			UI_separator(2, theme->separator);
-			UI_text(theme->text_header_1, G->ui_font, 13,"Settings:");
+			UI_text(theme->text_header_1, G->ui_font, 13,"Advanced settings:");
 
-			char *resetzoom_options[]  {"Do not reset zoom", "Save zoom for each file", "Fit Width", "Fit Height", "Zoom to 1:1"};
-			char *resetpos_options[] { "Do not reset position", "Save position for each file", "Reset to center" };
-			char *new_file_zoom_options[] { "Fit window", "zoom to 1:1" };
-			UI_text(theme->text_reg_main, G->ui_font, 12,"Persistent zoom and position settings upon file change: ");
-			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
-				UI_Block* bar = UI_get_current_parent(ctx);
-				bar->style.layout.spacing = v2(5);
-				bar->style.layout.align[axis_x] = align_center;
-				UI_combo(&default_combo_style, "reset position options",  &G->settings_resetpos, resetpos_options, array_size(resetpos_options));
-				UI_combo(&default_combo_style, "reset zoom options", &G->settings_resetzoom, resetzoom_options, array_size(resetzoom_options));
-			}
-			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
-				UI_Block* bar = UI_get_current_parent(ctx);
-				bar->style.size[axis_x].type = UI_Size_t::pixels;
-				bar->style.size[axis_x].value = 482;
-				bar->style.layout.align[axis_y] = align_center;
-				UI_text(theme->text_reg_main, G->ui_font, 12,"Upon opening a new file: ");
-				UI_push_parent_defer(ctx, UI_bar(axis_x)) {
-					bar = UI_get_current_parent(ctx);
-					bar->style.size[axis_x].type = UI_Size_t::percent_of_parent;
-					bar->style.size[axis_x].value = 1;
-					bar->style.size[axis_x].strictness = 0;
-					bar->style.layout.align[axis_x] = align_end;
-					UI_combo(&default_combo_style, "new file zoom options", &G->settings_newfilezoom, new_file_zoom_options, array_size(new_file_zoom_options));
-				}
-			}
             char *copy_color_format_options[] {"Hex", "RGB", "HSV"};
             char *copy_color_enclose_options[] {"(Parenthesis)", "[Brackets]", "{Braces}", "Don't enclose"};
 			UI_text(theme->text_reg_main, G->ui_font, 12,"Copied color format settings: ");
@@ -2868,14 +2540,22 @@ static void update_gui() {
                 UI_Combo_Style combo_style = default_combo_style;
                 combo_style.btn_size.x *= 0.5;
                 combo_style.item_size.x *= 0.5;
-				UI_combo(&combo_style, "copy color format options", &G->settings_copy_color_format, copy_color_format_options, array_size(copy_color_format_options));
-                UI_checkbox(&checkbox_default, &G->settings_copy_color_include_alpha, "Include alpha");
-                if (G->settings_copy_color_format != 0) // Only show if format is NOT hex
-                    UI_combo(&combo_style, "copy color enclose options", &G->settings_copy_color_enclose_type, copy_color_enclose_options, array_size(copy_color_enclose_options));
-                if (G->settings_copy_color_format == 1) // Only show if format is RGB.
-                    UI_checkbox(&checkbox_default, &G->settings_copy_color_normalize_rgb, "Normalize RGB");
+				UI_combo(&combo_style, "copy color format options", &G->viewer.prefs.settings_copy_color_format, copy_color_format_options, array_size(copy_color_format_options));
+                UI_checkbox(&checkbox_default, &G->viewer.prefs.settings_copy_color_include_alpha, "Include alpha");
+                if (G->viewer.prefs.settings_copy_color_format != 0) // Only show if format is NOT hex
+                    UI_combo(&combo_style, "copy color enclose options", &G->viewer.prefs.settings_copy_color_enclose_type, copy_color_enclose_options, array_size(copy_color_enclose_options));
+                if (G->viewer.prefs.settings_copy_color_format == 1) // Only show if format is RGB.
+                    UI_checkbox(&checkbox_default, &G->viewer.prefs.settings_copy_color_normalize_rgb, "Normalize RGB");
 			}
 			f32 line_h = 20;
+            UI_push_parent_defer(ctx, UI_bar(axis_x)) {
+                UI_text(theme->text_reg_main, G->ui_font, 12, "Background: ");
+                u32 color = UI_v4_to_u32(v4(G->viewer.prefs.bg_color));
+                picker_style.button_size = v2(115, line_h);
+                settings_popup_open = UI_color_picker(&picker_style, &color, true, 15);
+                v4 rgba = UI_u32_to_v4(color);
+                for (int i=0;i<4;++i) G->viewer.prefs.bg_color[i] = rgba[i];
+            }
 			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
 				UI_push_parent_defer(ctx, UI_bar(axis_x)) {
 					UI_Block* bar = UI_get_current_parent(ctx);
@@ -2889,56 +2569,27 @@ static void update_gui() {
 					UI_Block* bar = UI_get_current_parent(ctx);
 					bar->style.size[axis_x] = { UI_Size_t::percent_of_parent, 0.5, 1 };
 					bar->style.layout.spacing = v2(5);
-					u32 c1 = UI_v4_to_u32(v4(checkerboard_color_1[0], checkerboard_color_1[1], checkerboard_color_1[2], 1));
-					u32 c2 = UI_v4_to_u32(v4(checkerboard_color_2[0], checkerboard_color_2[1], checkerboard_color_2[2], 1));
+					u32 c1 = UI_v4_to_u32(v4(G->viewer.prefs.checkerboard_color_1[0], G->viewer.prefs.checkerboard_color_1[1], G->viewer.prefs.checkerboard_color_1[2], 1));
+					u32 c2 = UI_v4_to_u32(v4(G->viewer.prefs.checkerboard_color_2[0], G->viewer.prefs.checkerboard_color_2[1], G->viewer.prefs.checkerboard_color_2[2], 1));
 					picker_style.button_size = v2(115, line_h);
 					picker_style.label[0] = 0;
-					settings_popup_open = false;
 					if (UI_color_picker(&picker_style, &c1, false, UI_hash_djb2(ctx, "checkbrd first"))) settings_popup_open = true;
 					if (UI_color_picker(&picker_style, &c2, false, UI_hash_djb2(ctx, "checkbrd second"))) settings_popup_open = true;
 					v4 vc1 = UI_u32_to_v4(c1);
 					v4 vc2 = UI_u32_to_v4(c2);
 					for (int i = 0; i < 3; i++) {
-						checkerboard_color_1[i] = vc1[i];
-						checkerboard_color_2[i] = vc2[i];
+						G->viewer.prefs.checkerboard_color_1[i] = vc1[i];
+						G->viewer.prefs.checkerboard_color_2[i] = vc2[i];
 					}
 				}
 			}
-			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
-				UI_push_parent_defer(ctx, UI_bar(axis_x)) {
-					UI_Block* bar = UI_get_current_parent(ctx);
-					bar->style.size[axis_x] = { UI_Size_t::percent_of_parent, 0.5, 1 };
-					bar->style.size[axis_y] = { UI_Size_t::pixels, line_h, 1 };
-					bar->style.layout.align[axis_y] = align_center;
-					bar->style.layout.spacing = v2(5);
-					UI_text(theme->text_reg_main, G->ui_font, 12, "Theme: ");
-				}
-				UI_push_parent_defer(ctx, UI_bar(axis_x)) {
-					UI_Block* bar = UI_get_current_parent(ctx);
-					bar->style.size[axis_x] = { UI_Size_t::percent_of_parent, 0.5, 1 };
-					bar->style.layout.spacing = v2(5);
-					default_combo_style.btn_size = v2(235, line_h);
-					UI_combo(&default_combo_style, "Theme selector", &G->settings_selected_theme, themes_str, array_size(themes_str));
-				}
-			}
 			UI_push_parent_defer(ctx, UI_bar(axis_y)) {
-				UI_checkbox(&checkbox_default, &G->viewer.settings_autoplayGIFs, "Autoplay GIF files upon loading");
-				UI_checkbox(&checkbox_default, &G->settings_sort, "Sort files according to folder's sorting order (otherwise it's alphabetical)");
-				UI_checkbox(&checkbox_default, &G->settings_sort_filepilot, "Check FilePilot for sort order (before Windows Explorer)");
-				UI_checkbox(&checkbox_default, &G->settings_movementinvert, "Inverted pan movement with WASD");
-				UI_checkbox(&checkbox_default, &G->settings_exif, "Parse EXIF data from JPEGs");
-				UI_tooltip("Parses image orientation, disablable for optional performance improvement");
-				UI_checkbox(&checkbox_default, &G->settings_hide_status_fullscreen, "Hide status bar in fullscreen mode");
-				UI_checkbox(&checkbox_default, &G->settings_start_in_fullscreen, "Start Cactus Viewer in fullscreen mode");
-				UI_checkbox(&checkbox_default, &G->settings_hide_status_with_gui, "Only show status bar on hover");
-				UI_checkbox(&checkbox_default, &G->settings_always_show_gui, "Always show GUI");
-				UI_checkbox(&checkbox_default, &G->settings_dont_resize, "Don't resize window on image change");
-				UI_checkbox(&checkbox_default, &G->settings_calculate_histograms, "Calculate image histograms (relatively performance intensive on load)");
-                bool previews_before = G->viewer.settings_preview_thumbs;
-				UI_checkbox(&checkbox_default, &G->viewer.settings_preview_thumbs, "Show thumbnail bar of images in folder.");
-                if (previews_before != G->viewer.settings_preview_thumbs) G->force_loop = true;
-				UI_tooltip("Generates thumbnails for images in the folder (can be performance intensive with large folders and is limited to 25.600 images.)");
-				UI_checkbox(&checkbox_default, &G->settings_esc_to_quit, "Pressing ESC exits the application (when not in fullscreen)");
+				UI_checkbox(&checkbox_default, &G->viewer.prefs.settings_sort, "Sort files according to folder's sorting order (otherwise it's alphabetical)");
+				UI_checkbox(&checkbox_default, &G->viewer.prefs.settings_sort_filepilot, "Check FilePilot for sort order (before Windows Explorer)");
+				UI_checkbox(&checkbox_default, &G->viewer.prefs.settings_movementinvert, "Inverted pan movement with WASD");
+				UI_checkbox(&checkbox_default, &G->viewer.prefs.settings_hide_status_fullscreen, "Hide status bar in fullscreen mode");
+				UI_checkbox(&checkbox_default, &G->viewer.prefs.settings_hide_status_with_gui, "Only show status bar on hover");
+				UI_checkbox(&checkbox_default, &G->viewer.prefs.settings_dont_resize, "Don't resize window on image change");
 
 			}
 			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
@@ -2954,7 +2605,7 @@ static void update_gui() {
 					slider_style.string[0] = 0;
 					slider_style.bar_long_axis = 235;
 					slider_style.bar_short_axis = line_h;
-					UI_slider(&slider_style, axis_x, &G->settings_movementmag, 0.1, 20, UI_hash_djb2(ctx, "pan speed slider"));
+					UI_slider(&slider_style, axis_x, &G->viewer.prefs.settings_movementmag, 0.1, 20, UI_hash_djb2(ctx, "pan speed slider"));
 				}
 			}
 			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
@@ -2970,7 +2621,7 @@ static void update_gui() {
 					slider_style.string[0] = 0;
 					slider_style.bar_long_axis = 235;
 					slider_style.bar_short_axis = line_h;
-					UI_slider(&slider_style, axis_x, &G->settings_shiftslowmag, 0.1, 20, UI_hash_djb2(ctx, " slow mode slider"));
+					UI_slider(&slider_style, axis_x, &G->viewer.prefs.settings_shiftslowmag, 0.1, 20, UI_hash_djb2(ctx, " slow mode slider"));
 					UI_tooltip("adjusts how much slower the pan and zoom speed is when holding SHIFT");
 				}
 			}
@@ -3170,7 +2821,7 @@ static void update_logic() {
 		win_command(CV_Fullscreen);
 	if (keyup(Key_Esc) && fullscreen)
 		exit_fullscreen(hwnd);
-	if (keyup(Key_Esc) && !fullscreen && G->settings_esc_to_quit)
+	if (keyup(Key_Esc) && !fullscreen && G->viewer.prefs.settings_esc_to_quit)
 		post_quit();
 
     if (keyup(Key_F)) win_command(CV_Filter);
@@ -3313,8 +2964,8 @@ static void update_logic() {
 
     {
         v2 diff = v2(keypress(Key_D) - keypress(Key_A), keypress(Key_S) - keypress(Key_W)) *
-                  G->settings_movementmag / (1 + G->settings_shiftslowmag * keypress(Key_Shift));
-        if (G->settings_movementinvert)
+                  G->viewer.prefs.settings_movementmag / (1 + G->viewer.prefs.settings_shiftslowmag * keypress(Key_Shift));
+        if (G->viewer.prefs.settings_movementinvert)
             diff = -diff;
         G->position += diff;
     }
@@ -3344,8 +2995,10 @@ static void update_logic() {
 	}
 
     if (G->loaded && G->files.Count > 0) {
-        if (!WantCaptureMouse)
-            G->scale *= 1 + G->keys.scroll_y_diff * 0.1 / (1 + G->settings_shiftslowmag * keypress(Key_Shift)) * !G->paint_mode;
+        if (!WantCaptureMouse && !G->paint_mode && G->keys.scroll_y_diff) {
+            float steps = G->keys.scroll_y_diff / (1 + G->viewer.prefs.settings_shiftslowmag * keypress(Key_Shift));
+            G->scale *= powf(G->viewer.prefs.zoom_factor, steps);
+        }
         if (G->files[G->viewer.current_file_index].type != 1) {
             G->files[G->viewer.current_file_index].pos = G->position;
             G->files[G->viewer.current_file_index].scale = G->truescale;
@@ -3376,16 +3029,16 @@ static void update_logic() {
             G->position *= G->scale / prev_scale;
             G->position += Mouse;
         }
-        if ((G->show_gui) || G->settings_always_show_gui) {
+        if ((G->show_gui) || G->viewer.prefs.settings_always_show_gui) {
 			TS = G->truescale_edit;
         }
         if (G->files.Count > 0) {
             if (keypress(Key_Q)) {
-                TS *= 1 + 0.05 / (1 + G->settings_shiftslowmag * keypress(Key_Shift));
+                TS *= 1 + 0.05 / (1 + G->viewer.prefs.settings_shiftslowmag * keypress(Key_Shift));
                 updatescalebar = true;
             }
             if (keypress(Key_E)) {
-                TS *= 1 - 0.05 / (1 + G->settings_shiftslowmag * keypress(Key_Shift));
+                TS *= 1 - 0.05 / (1 + G->viewer.prefs.settings_shiftslowmag * keypress(Key_Shift));
                 updatescalebar = true;
             }
         }
@@ -3537,7 +3190,7 @@ static void render() {
 		G->graphics.aspect_img = (float)G->graphics.main_image.w / G->graphics.main_image.h;
 
 		//clear
-		f32 color[4] = { bg_color[0], bg_color[1], bg_color[2], 1.0f };
+		f32 color[4] = { G->viewer.prefs.bg_color[0], G->viewer.prefs.bg_color[1], G->viewer.prefs.bg_color[2], 1.0f };
 		ctx->device_ctx->ClearRenderTargetView(ctx->frame_buffer_view, color);
 		ctx->device_ctx->ClearDepthStencilView(ctx->depth_buffer_view, D3D11_CLEAR_DEPTH, 1.0f, 0);
 
@@ -3550,7 +3203,7 @@ static void render() {
 		ctx->device_ctx->RSSetState(ctx->raster_state);
 		ctx->device_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 		ctx->device_ctx->IASetInputLayout(nullptr);
-		if (G->viewer.nearest_filtering || force_nearest)
+		if (G->viewer.prefs.nearest_filtering || force_nearest)
 			ctx->device_ctx->PSSetSamplers(0, 1, &ctx->sampler_nearest);
 		else
 			ctx->device_ctx->PSSetSamplers(0, 1, &ctx->sampler_linear);
@@ -3559,9 +3212,10 @@ static void render() {
 		Shader_Constants_BG constants_bg;
 		constants_bg.window = v2(WW, WH);
 		constants_bg.size = Checkerboard_size;
-		constants_bg.color1 = v3(checkerboard_color_1[0], checkerboard_color_1[1], checkerboard_color_1[2]);
-		constants_bg.color2 = v3(checkerboard_color_2[0], checkerboard_color_2[1], checkerboard_color_2[2]);
-		constants_bg.bg = v4(bg_color[0], bg_color[1], bg_color[2], bg_color[3]);
+		constants_bg.color1 = v3(G->viewer.prefs.checkerboard_color_1[0], G->viewer.prefs.checkerboard_color_1[1], G->viewer.prefs.checkerboard_color_1[2]);
+		constants_bg.color2 = v3(G->viewer.prefs.checkerboard_color_2[0], G->viewer.prefs.checkerboard_color_2[1], G->viewer.prefs.checkerboard_color_2[2]);
+		constants_bg.bg = v4(G->viewer.prefs.bg_color[0], G->viewer.prefs.bg_color[1], G->viewer.prefs.bg_color[2],
+                             G->viewer.prefs.checkerboard ? G->viewer.prefs.bg_color[3] : 1.0f);
 		upload_constants(&ctx->bg_program, &constants_bg);
 		ctx->device_ctx->VSSetShader(ctx->bg_program.vertex_shader, nullptr, 0);
 		ctx->device_ctx->VSSetConstantBuffers(0, 1, &ctx->bg_program.constants_buffer);

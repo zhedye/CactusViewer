@@ -130,7 +130,7 @@ static void test_ui_growth() {
     UI_Vertex vertex = {};
     vertex.texture_id = -1;
     ctx->vertices.resize(25001, vertex);
-    UI_d3d11_render(ctx);
+    UI_render(ctx);
     CHECK(backend->vertex_capacity >= 25001);
     D3D11_BUFFER_DESC desc = {};
     backend->vertex_buffer->GetDesc(&desc);
@@ -139,6 +139,17 @@ static void test_ui_growth() {
     backend->vertex_SRV->GetDesc(&view);
     CHECK(view.Buffer.NumElements == backend->vertex_capacity);
     CHECK(!UI_reserve_vertices(backend, UINT_MAX) && backend->vertex_buffer);
+    ctx->vertices.reset_count();
+    UI_begin_frame(ctx, 16);
+    CvCanvas canvas = UI_canvas(ctx, font);
+    ViewerState viewer = viewer_defaults(false, false);
+    CvControls panel = {};
+    panel.panel = PanelSettings;
+    CvInput input = {WW, WH, 0, 0, false, false, false, 0};
+    cv_ui(&panel, &viewer, &canvas, input, 1, 1, true);
+    UI_end_frame(ctx);
+    UI_render(ctx);
+    CHECK(ctx->vertices.count > 100 && ctx->renderer.draw == UI_d3d11_render);
     ctx->vertices.reset_count();
     printf("PASS UTF-8, glyph reuse and GPU readback (CJK font: %s), 25001 UI vertices\n", cjk ? "yes" : "unavailable");
 }
@@ -293,8 +304,8 @@ static void test_camera_heic(const wchar_t *source) {
         CHECK(tile);
         free(tile);
     }
-    bool old_exif = G->settings_exif;
-    G->settings_exif = true;
+    bool old_exif = G->viewer.prefs.settings_exif;
+    G->viewer.prefs.settings_exif = true;
     auto check_photo = [&]() {
         auto& image = G->graphics.main_image;
         CHECK(G->viewer.current_file_index == 1 && !G->files[1].failed && G->files[1].type == TYPE_HEIF);
@@ -315,7 +326,7 @@ static void test_camera_heic(const wchar_t *source) {
     process_pending_thumb_uploads();
     CHECK(G->files.Count == 2);
     check_photo();
-    G->settings_exif = old_exif;
+    G->viewer.prefs.settings_exif = old_exif;
     stop_thumbnails();
     G->files.reset_count();
     G->viewer.current_file_index = 0;
@@ -499,10 +510,10 @@ static void test_thumbnail_window() {
     File_Data file = {};
     CHECK(describe_image(absolute_path(L"images\\file2.png").c_str(), file));
     G->files.resize(6700, file);
-    G->viewer.settings_preview_thumbs = false;
+    G->viewer.prefs.settings_preview_thumbs = false;
     start_thumbnails();
     CHECK(!G->graphics.thumbs.srv && !G->thumb_worker);
-    G->viewer.settings_preview_thumbs = true;
+    G->viewer.prefs.settings_preview_thumbs = true;
     auto move_to = [](int selected) {
         G->viewer.current_file_index = selected;
         start_thumbnails();
@@ -519,10 +530,10 @@ static void test_thumbnail_window() {
     move_to(6699);
     CHECK(thumbnail_slot(6400) == -1);
     move_to(0);
-    G->viewer.settings_preview_thumbs = false;
+    G->viewer.prefs.settings_preview_thumbs = false;
     start_thumbnails();
     CHECK(!G->graphics.thumbs.d3d_texture && thumbnail_slot(0) == -1);
-    G->viewer.settings_preview_thumbs = true;
+    G->viewer.prefs.settings_preview_thumbs = true;
     move_to(6699);
     G->files.reset_count();
     G->viewer.current_file_index = 0;
@@ -554,7 +565,7 @@ int main() {
     CHECK(DeleteFileA(dir) && CreateDirectoryA(dir, nullptr));
     CHECK(SetCurrentDirectoryA(dir) && !_putenv_s("APPDATA", dir));
     CHECK(CreateDirectoryA("CactusViewer", nullptr));
-    APPDATA_FOLDER = dir;
+    APPDATA_FOLDER = absolute_path(L".");
     debug_log_init();
     InitializeCriticalSection(&G->thumb_upload_mutex);
     G->thumb_ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -596,16 +607,20 @@ int main() {
 
     const char config[] = R"({"bg_color":[1],"settings_selected_theme":100,"settings_resetzoom":-1,"settings_copy_color_enclose_type":99})";
     fixture(L"config.json", config, sizeof(config) - 1);
-    bg_color[0] = 0.25f;
+    G->viewer.prefs.bg_color[0] = 0.25f;
     load_settings();
-    CHECK(bg_color[0] == 0.25f && !G->settings_selected_theme && !G->settings_resetzoom && !G->settings_copy_color_enclose_type);
+    CHECK(G->viewer.prefs.bg_color[0] == 0.25f && !G->viewer.prefs.settings_selected_theme && !G->viewer.prefs.settings_resetzoom && !G->viewer.prefs.settings_copy_color_enclose_type);
+    G->viewer.prefs.pixel_grid = true;
     save_settings();
+    G->viewer.prefs.pixel_grid = false;
     load_settings();
-    G->settings_dont_resize = true;
-    G->settings_calculate_histograms = true;
-    G->viewer.settings_preview_thumbs = true;
-    G->settings_sort = true;
-    G->settings_sort_filepilot = false;
+    CHECK(G->viewer.prefs.pixel_grid);
+    G->viewer.prefs.pixel_grid = false;
+    G->viewer.prefs.settings_dont_resize = true;
+    G->viewer.prefs.settings_calculate_histograms = true;
+    G->viewer.prefs.settings_preview_thumbs = true;
+    G->viewer.prefs.settings_sort = true;
+    G->viewer.prefs.settings_sort_filepilot = false;
     unsigned char pixel[] = {23, 37, 44, 255};
     G->histogram = calculate_histogram(pixel, 4);
     CHECK(G->histogram.r[23] == 1 && G->histogram.g[37] == 1 && G->histogram.b[44] == 1 && !G->histogram.total[255]);
@@ -629,7 +644,7 @@ int main() {
     drain();
     CHECK(G->files.Count == 2);
     puts("PASS settings, single pixel, sorted directory, metadata, empty and text-only directories");
-    G->settings_sort = false;
+    G->viewer.prefs.settings_sort = false;
     const char ppm[] = "P6\n# comment\n1 1\n255\n\x20\x09\x0a";
     fixture(L"whitespace.ppm", ppm, sizeof(ppm)-1);
     fixture(L"short.ppm", ppm, sizeof(ppm)-2);

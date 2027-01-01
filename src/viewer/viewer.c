@@ -7,10 +7,24 @@ static ViewerState viewer_defaults(bool wrap, bool thumbnails)
     ViewerState v;
     memset(&v, 0, sizeof v);
     v.wrap_navigation = wrap;
-    v.settings_preview_thumbs = thumbnails;
-    v.settings_autoplayGIFs = true;
+    preferences_defaults(&v.prefs, thumbnails);
     v.dirty = true;
     return v;
+}
+
+// JSON uses the original Windows combo indices, not the ViewerFit values.
+static ViewerFit viewer_open_fit(const ViewerPreferences *p, bool has_saved_zoom)
+{
+    switch (p->settings_resetzoom)
+    {
+    case 1:
+        if (has_saved_zoom) return CV_RestoreZoom;
+        return p->settings_newfilezoom ? CV_Actual : CV_Contain;
+    case 2: return CV_Width;
+    case 3: return CV_Height;
+    case 4: return CV_Actual;
+    default: return CV_KeepZoom;
+    }
 }
 
 static double viewer_scale(int mode, int width, int height, int image_w, int image_h)
@@ -37,7 +51,7 @@ static void viewer_begin_image(ViewerState *v, int frames, int *delays, uint64_t
 {
     v->anim_frames = frames;
     v->anim_frame_delays = delays;
-    v->anim_play = frames > 1 && v->settings_autoplayGIFs;
+    v->anim_play = frames > 1 && v->prefs.settings_autoplayGIFs;
     viewer_seek(v, 0, now);
 }
 
@@ -70,9 +84,9 @@ static void viewer_command(ViewerState *v, const ViewerPlatform *os, ViewerComma
     } break;
     case CV_Reload: if (count) os->reload_folder(); break;
     case CV_Fullscreen: os->toggle_fullscreen(); break;
-    case CV_Filter: v->nearest_filtering = !v->nearest_filtering; break;
-    case CV_Grid: v->pixel_grid = !v->pixel_grid; break;
-    case CV_Thumbnails: v->settings_preview_thumbs = !v->settings_preview_thumbs; break;
+    case CV_Filter: v->prefs.nearest_filtering = !v->prefs.nearest_filtering; break;
+    case CV_Grid: v->prefs.pixel_grid = !v->prefs.pixel_grid; break;
+    case CV_Thumbnails: v->prefs.settings_preview_thumbs = !v->prefs.settings_preview_thumbs; break;
     case CV_Metadata: v->exif_data_visible = !v->exif_data_visible; break;
     case CV_PlayPause:
         if (v->anim_frames > 1)

@@ -10,9 +10,11 @@
 #include <stb_rect_pack.h>
 #include <stb_truetype.h>
 
+#ifndef UI_STB_FONT
 #include <ft2build.h>
 #include <freetype/ftlcdfil.h>
 #include FT_FREETYPE_H
+#endif
 
 #define UI_INITIAL_VERTICES 10000
 #define UI_MAX_TEXTURES 5
@@ -21,7 +23,9 @@
 
 #define THUMBS_DIM 50
 
+#ifndef M_PI
 #define M_PI 3.14159265358979323846
+#endif
 
 #define UI_assert(argument) assert(argument);
 #define ARRAY_SIZE(x)  (sizeof(x) / sizeof((x)[0]))
@@ -30,7 +34,9 @@
 #define UI_abs(_value_)  (_value_) > 0 ? (_value_) : (-(_value_))
 
 
+#ifndef UI_STB_FONT
 #include "ui_shapes.cpp"
+#endif
 
 //TODO: uncomment these in case we ship this seperately
 typedef uint8_t     u8;
@@ -45,9 +51,12 @@ typedef float       f32;
 typedef double      f64;
 
 
-enum struct UI_Render_Backend_Type {
-    None,
-    D3D11,
+struct UI_Context;
+struct UI_Renderer {
+    void (*create_texture)(UI_Context *, int, u8 *, int, int);
+    bool (*update_texture)(UI_Context *, int, int, int, int, int, const void *);
+    void (*draw)(UI_Context *);
+    void (*shutdown)(UI_Context *);
 };
 enum struct UI_Platform_Type {
     None,
@@ -86,27 +95,15 @@ struct UI_Color4 {
 };
 
 struct UI_Rect {
-    union {
-        struct {
-            f32 x, y, w, h;
-        };
-        struct {
-            v2 pos;
-            v2 size;    
-        };
-    };
-    // default constructor for compilation reasons:
-    UI_Rect() : pos(0.0f, 0.0f), size(0.0f, 0.0f) {}
+    f32 x, y, w, h;
+    UI_Rect() : x(0), y(0), w(0), h(0) {}
 	UI_Rect(f32 pos_x, f32 pos_y, f32 size_w, f32 size_h) {
 		x = pos_x;
 		y = pos_y;
 		w = size_w;
 		h = size_h;
 	}
-    UI_Rect(v2 rect_pos, v2 rect_size) {
-        pos =  rect_pos;
-        size = rect_size;
-    }
+    UI_Rect(v2 pos, v2 size) : x(pos.x), y(pos.y), w(size.x), h(size.y) {}
 };
 
 #define    UI_Vertex_Flags_srgb      (1<<1)
@@ -317,7 +314,9 @@ struct UI_Context {
 
 	UI_Hit_Test_Item			hit_test_result;
 
+#ifndef UI_STB_FONT
     FT_Library                  ft_lib;
+#endif
 	StableDynarray<char>		strings;
 
     bool                        textures[UI_MAX_TEXTURES];
@@ -338,7 +337,7 @@ struct UI_Context {
     UI_Debug                    debug;
 
     // Render   
-    UI_Render_Backend_Type      backend;
+    UI_Renderer                 renderer;
     UI_Platform_Type            platform;
     void                        *backend_context;
     v2                          viewport;

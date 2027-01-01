@@ -15,6 +15,7 @@ static u32 UI_next_codepoint(const char *text, int length, int& cursor) {
     return code;
 }
 
+#ifndef UI_STB_FONT
 // Keep the ASCII portion of the atlas permanent, and fill the unused rows on
 // demand. Never recycle coordinates while the current frame references them.
 struct UI_GlyphCache {
@@ -99,21 +100,17 @@ static const UI_Font_Glyph_Info *UI_glyph(UI_Context *ctx, UI_Font *font, int si
         }
         if (cache.y + h > font->h) {
             cache.full = true;
-            G->force_loop = true;
+            UI_request_frame();
             return replacement;
         }
-        auto backend = (UI_D3D11_Context*)ctx->backend_context;
-        auto texture = backend->textures[font->texture_handle].texture;
-        if (!texture) return replacement;
         std::vector<u32> pixels(size_t(w) * h);
         for (int y = 0; y < height; ++y) {
             const u8 *row = bitmap.buffer + y * bitmap.pitch;
             for (int x = 0; x < width; ++x)
                 pixels[(y + 1) * w + x + 1] = u32(row[x]) * 0x01010101u;
         }
-        D3D11_BOX box = {UINT(cache.x), UINT(cache.y), 0,
-                         UINT(cache.x + w), UINT(cache.y + h), 1};
-        backend->device_ctx->UpdateSubresource(texture, 0, &box, pixels.data(), w * 4, 0);
+        if (!ctx->renderer.update_texture(ctx, font->texture_handle, cache.x, cache.y,
+                                          w, h, pixels.data())) return replacement;
         info.x0 = cache.x + 1;
         info.y0 = cache.y + 1;
         info.x1 = info.x0 + width;
@@ -123,3 +120,4 @@ static const UI_Font_Glyph_Info *UI_glyph(UI_Context *ctx, UI_Font *font, int si
     }
     return &cache.entries.emplace(key, info).first->second;
 }
+#endif

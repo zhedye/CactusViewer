@@ -283,8 +283,8 @@ static bool start_image_load(u32 index) {
     if (image_job) {
         image_job->path = win32_read_path(file.file.path);
         image_job->type = file.type;
-        image_job->read_exif = G->settings_exif;
-        image_job->want_histogram = G->settings_calculate_histograms;
+        image_job->read_exif = G->viewer.prefs.settings_exif;
+        image_job->want_histogram = G->viewer.prefs.settings_calculate_histograms;
         image_job->max_dimension = G->graphics.MAX_GPU;
         debug_log_wstr("LOAD", "Starting image", file.file.path);
         if (start_worker(G->image_worker, loader_thread, image_job.get())) return true;
@@ -328,7 +328,7 @@ static void finish_image_load() {
         G->anim_buffer = std::exchange(job->pixels, nullptr);
     } else {
         image.data = std::exchange(job->pixels, nullptr);
-        if (G->settings_calculate_histograms && job->histogram.peak) {
+        if (G->viewer.prefs.settings_calculate_histograms && job->histogram.peak) {
             G->histogram = job->histogram;
             G->histo_max_edit = G->histogram.peak;
             image.has_histo = true;
