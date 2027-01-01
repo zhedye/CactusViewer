@@ -2,6 +2,7 @@
 #include "source.cpp"
 
 int wmain(int argc, wchar_t **argv) {
+    heic_init(); // Initialize shared decoder tables before either worker starts.
 
 #ifdef _WIN32
 #include <fileapi.h>
@@ -13,6 +14,9 @@ int wmain(int argc, wchar_t **argv) {
     // Initialize debug logging
     debug_log_init();
     DLOG_INIT("CactusViewer starting up");
+    wchar_t exe[1024];
+    DWORD length = GetModuleFileNameW(nullptr, exe, array_size(exe));
+    if (length && length < array_size(exe)) DLOG_WSTR(INIT, "Executable", exe);
     DLOG_INIT("APPDATA_FOLDER: %s", APPDATA_FOLDER);
     
 #else
@@ -40,9 +44,7 @@ int wmain(int argc, wchar_t **argv) {
     if (argc > 1) pending_drop_path = argv[1];
 
     while (Running) {
-        bool gifmode = false;
-		if (G->files.Count > 0 && G->current_file_index < G->files.Count) gifmode = G->files[G->current_file_index].type == TYPE_GIF || G->files[G->current_file_index].type == TYPE_WEBP_ANIM;
-        mouse_detection = WH - 170 - 60 * (gifmode) - (3 + THUMBS_DIM) * G->settings_preview_thumbs;
+        mouse_detection = WH - 170 - 60 * (G->anim_frames > 1) - (3 + THUMBS_DIM) * G->settings_preview_thumbs;
 		SwitchToFiber(G->message_loop_fiber);
 		UI_begin_frame(G->ui, 60);
 		UI_check_mouse();

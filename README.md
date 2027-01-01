@@ -14,11 +14,13 @@ Featured on the Handmade Network's Wheel Reinvention Jam.
 #### Used libraries
 Homemade immediate mode UI, a custom D3D11 renderer, [Windows Imaging Component](https://learn.microsoft.com/en-us/windows/win32/wic/-wic-about-windows-imaging-codec), [stb_image](https://github.com/nothings/stb) and [libwebp](https://chromium.googlesource.com/webm/libwebp) for decoding, [cute_files.h](https://github.com/RandyGaul/cute_headers/blob/master/cute_files.h) to manage directories on different platforms, [FreeType](https://freetype.org/) for font loading, and [easyexif](https://github.com/mayanklahiri/easyexif) for fetching image metadata.
 #### Supported codecs
-**BMP, GIF, ICO, JPEG, JPEG XR, PNG, TIFF, DDS, WEBP**.
-It also supports installed codecs for WIC, check Microsoft Store to get codecs like HEIF, RAW, or AVIF. Here:
-[AV1 Video Extension](https://www.microsoft.com/store/productid/9MVZQVXJBQ9V?ocid=pdpshare)
-[HEVC Video Extensions](https://www.microsoft.com/store/productid/9NMZLZ57R3T7?ocid=pdpshare)
-[HEIF Image Extensions](https://www.microsoft.com/store/productid/9PMMSR1CGPWG?ocid=pdpshare)
+**BMP, GIF, ICO, JPEG, JPEG XR, PNG, TIFF, DDS, WebP, HEIC, HEIF and AVIF**.
+
+This personal build decodes HEVC-based HEIC/HEIF and AV1-based AVIF in the viewer and thumbnail bar without Microsoft Store extensions. It uses [heicdec](https://github.com/kjk/heicdec) and [dav1d](https://github.com/videolan/dav1d). The native decoders are read-only. Other HEIF codecs and Save As still depend on Windows Imaging Component (WIC).
+
+The viewer displays 8-bit RGBA, including for higher bit depths; it does not tone-map HDR. Animated HEIF/AVIF uses the existing playback controls. Native input is limited to 512 MiB; playback is limited to 10,000 frames and 256 MiB of decoded frame data. For larger sequences the viewer tries the primary still image.
+
+Additional WIC codecs can be installed separately, for example:
 [Raw Image Extension](https://www.microsoft.com/store/productid/9NCTDW2W1BH8?ocid=pdpshare)
 
 ## Features
@@ -46,7 +48,7 @@ It also supports installed codecs for WIC, check Microsoft Store to get codecs l
 ### Image Analysis
 - **RGB Histograms**: Real-time histogram display showing the distribution of red, green, and blue color values across the image.
 - **Pixel color inspector**: Hover over any pixel to see its exact RGB values and coordinates. Click to copy the HEX color code to clipboard instantly.
-- **EXIF metadata**: View embedded camera and image data from JPEG files including camera model, exposure settings, GPS coordinates, and more.
+- **EXIF metadata**: View embedded camera and image data from JPEG and supported HEIC, HEIF and AVIF still images.
 - **Channel isolation**: Toggle individual RGB channels on/off to analyze color composition. Switch between premultiplied alpha and straight RGB blending modes.
 
 ### Image Editing
@@ -101,6 +103,20 @@ Using an MSVC 64 bit developer terminal:
   (the debug version expects the font file in src, so terminal calls need to have bin as the working directory to run
    also make sure you have D3D11 debug layers from [here](https://learn.microsoft.com/en-us/windows/uwp/gaming/use-the-directx-runtime-and-visual-studio-graphics-diagnostic-features) installed or remove that flag in `init_d3d11()` when building in debug mode).
 - run `b.bat release` to build the project in release mode, output in `\bin`
+- run `tests\run.cmd` for the loader and gallery suite, or `tests\run.cmd /fsanitize=address` with MSVC AddressSanitizer installed.
+
+### Native HEIF decoder dependencies
+The build compiles [heicdec at adba7d0](https://github.com/kjk/heicdec/tree/adba7d0fe60a2dc0455a5290e624e811825b4785/dist) as a separate C11 translation unit with `HEIC_HAVE_DAV1D`. The unmodified amalgamation and [upstream license notice](include/heic/LICENSE.md) are in `include/heic`. This dependency is AGPL-3.0/commercial, not BSD. Review those terms before distributing a combined build.
+
+The included `lib/dav1d.lib` is a static x64 MSVC build of [dav1d 1.5.5](https://github.com/videolan/dav1d/tree/6c7bee685677fd997a431302be4fea8ea4017606) with [BSD-2-Clause notices](include/dav1d/COPYING). Normal builds need neither Meson nor a codec DLL. To rebuild the library from the repository root in an x64 MSVC prompt with Meson and Ninja:
+
+```bat
+git clone --depth 1 --branch 1.5.5 https://github.com/videolan/dav1d.git bin/dav1d-src
+meson setup bin/dav1d-build bin/dav1d-src --buildtype=release -Doptimization=s -Ddebug=false --default-library=static -Db_vscrt=mt -Denable_asm=false -Denable_tools=false -Denable_tests=false -Db_ndebug=true
+ninja -C bin/dav1d-build
+copy /Y bin\dav1d-build\src\libdav1d.a lib\dav1d.lib
+copy /Y bin\dav1d-src\include\dav1d\*.h include\dav1d\
+```
 
 ## Remarks
 - Update 2.0 ditches ImGui and OpenGL, the executable runs now on D3D11 with a handmade immediate mode UI library. If you have Windows, it should work, so please report any bugs!

@@ -77,6 +77,8 @@ static void test_sort_and_alerts() {
     CHECK(check_valid_extention(L".GiF") == TYPE_GIF);
     CHECK(check_valid_extention(L".WeBp") == TYPE_WEBP);
     CHECK(check_valid_extention(L".PPM") == TYPE_PPM);
+    for (auto ext : {L".HEIC", L".heif", L".hIf", L".AVIF", L".heics", L".HeIfS", L".avifs"})
+        CHECK(check_valid_extention(ext) == TYPE_HEIF);
     ULONGLONG start = GetTickCount64();
     push_alert("Test alert", Alert_Info);
     ULONGLONG expires = G->alert.expires_at_ms;
@@ -197,6 +199,129 @@ static void click_gallery_tile(int index) {
     CHECK(start_image_load(G->req_file_index));
     drain();
     CHECK(G->current_file_index == index);
+}
+
+static void test_heif(const std::wstring& fixtures) {
+    CHECK(CreateDirectoryW(L"heif", nullptr));
+    std::wstring root = absolute_path(L"heif");
+    std::wstring paths[] = {
+        root + L"\\a-photo.HEIC",
+        root + L"\\b-\u84dd" + std::wstring(230, L'x') + L".heif",
+        root + L"\\c-alpha.AvIf",
+        root + L"\\d-sequence.avif"
+    };
+    const wchar_t *names[] = {L"photo.heic", L"blue.heif", L"alpha.avif", L"sequence.avif"};
+    int widths[] = {128, 98, 73, 128}, heights[] = {80, 66, 55, 80};
+    int channels[] = {0, 2, 1, 0};
+    CHECK(paths[1].size() >= MAX_PATH);
+    for (int i = 0; i < 4; ++i) {
+        ImageJob job = {};
+        job.path = win32_read_path(paths[i]);
+        job.max_dimension = 16384;
+        job.read_exif = true;
+        CHECK(CopyFileW((fixtures + L"\\" + names[i]).c_str(), job.path.c_str(), TRUE));
+        // Exercise native entry points directly. A WIC fallback cannot mask a failure.
+        CHECK(decode_heif(job) && job.w == widths[i] && job.h == heights[i]);
+        CHECK(job.pixels[4 * (job.w * (job.h / 2) + job.w / 2) + channels[i]] > 180);
+        if (i == 0) CHECK(job.has_exif && job.exif.Make == "CactusTest");
+        if (i == 2) CHECK(job.pixels[3] >= 46 && job.pixels[3] <= 56 && job.pixels[4*40+3] == 255);
+        if (i == 3) {
+            CHECK(job.frames == 2 && job.delays[0] == 120 && job.delays[1] == 240);
+            CHECK(job.pixels[job.bytes() + 2] > 200);
+        } else CHECK(job.frames == 0);
+        auto tile = decode_heif_thumbnail(job.path.c_str());
+        CHECK(tile && tile[4 * (THUMBS_DIM / 2 * THUMBS_DIM + THUMBS_DIM / 2) + channels[i]] > 180);
+        free(tile);
+    }
+    ImageJob bad = {};
+    bad.max_dimension = 32;
+    bad.path = paths[0];
+    CHECK(!decode_heif(bad) && !bad.pixels);
+    bad.path = L"truncated.heic";
+    bad.max_dimension = 16384;
+    std::vector<u8> bytes;
+    CHECK(read_image_bytes(paths[0].c_str(), bytes));
+    fixture(bad.path.c_str(), bytes.data(), 45);
+    CHECK(!decode_heif(bad) && !decode_heif_thumbnail(bad.path.c_str()));
+    CHECK(DeleteFileW(bad.path.c_str()));
+
+    drop(root.c_str());
+    drain();
+    process_pending_thumb_uploads();
+    CHECK(G->files.Count == 4 && G->current_file_index == 0);
+    for (int i : {1, 2, 3, 0, 2}) {
+        CHECK(thumbnail_slot(i) >= 0);
+        click_gallery_tile(i);
+        CHECK(!G->files[i].failed && G->files[i].type == TYPE_HEIF);
+        CHECK(G->graphics.main_image.w == widths[i] && G->graphics.main_image.h == heights[i]);
+        if (i == 3) CHECK(G->anim_frames == 2 && G->anim_texture.srv);
+        else CHECK(!G->anim_frames && G->graphics.main_image.texture.srv && G->graphics.main_image.has_histo);
+    }
+    drop(paths[1].c_str());
+    drain();
+    process_pending_thumb_uploads();
+    CHECK(G->current_file_index == 1 && !G->files[1].failed && thumbnail_slot(1) >= 0);
+    stop_thumbnails();
+    G->files.reset_count();
+    G->current_file_index = 0;
+    G->show_gui = false;
+    for (auto& path : paths) CHECK(DeleteFileW(win32_read_path(path).c_str()));
+    CHECK(RemoveDirectoryW(root.c_str()));
+    puts("PASS native HEIC/10-bit HEIF/AVIF, EXIF, alpha, animation, malformed input and gallery reselection");
+}
+
+// Optional real camera still. Only the private test directory is scanned.
+static void test_camera_heic(const wchar_t *source) {
+    CHECK(CreateDirectoryW(L"camera", nullptr));
+    auto root = absolute_path(L"camera");
+    auto photo = root + L"\\b.heic";
+    auto neighbor = root + L"\\a.png";
+    CHECK(CopyFileW(source, photo.c_str(), TRUE));
+    CHECK(CopyFileW(L"images\\file2.png", neighbor.c_str(), TRUE));
+    int w, h;
+    bool exif;
+    {
+        ImageJob job = {};
+        job.path = photo;
+        job.read_exif = true;
+        job.max_dimension = G->graphics.MAX_GPU;
+        CHECK(decode_heif(job) && job.pixels);
+        w = job.w;
+        h = job.h;
+        exif = job.has_exif;
+        auto tile = decode_heif_thumbnail(photo.c_str());
+        CHECK(tile);
+        free(tile);
+    }
+    bool old_exif = G->settings_exif;
+    G->settings_exif = true;
+    auto check_photo = [&]() {
+        auto& image = G->graphics.main_image;
+        CHECK(G->current_file_index == 1 && !G->files[1].failed && G->files[1].type == TYPE_HEIF);
+        CHECK(image.w == w && image.h == h && image.texture.srv);
+        CHECK(image.has_histo && image.has_exif == exif && thumbnail_slot(1) >= 0);
+    };
+    drop(root.c_str());
+    drain();
+    process_pending_thumb_uploads();
+    CHECK(G->files.Count == 2 && G->current_file_index == 0);
+    click_gallery_tile(1);
+    check_photo();
+    click_gallery_tile(0);
+    click_gallery_tile(1);
+    check_photo();
+    drop(photo.c_str());
+    drain();
+    process_pending_thumb_uploads();
+    CHECK(G->files.Count == 2);
+    check_photo();
+    G->settings_exif = old_exif;
+    stop_thumbnails();
+    G->files.reset_count();
+    G->current_file_index = 0;
+    G->show_gui = false;
+    CHECK(DeleteFileW(photo.c_str()) && DeleteFileW(neighbor.c_str()) && RemoveDirectoryW(root.c_str()));
+    printf("PASS camera HEIC %dx%d EXIF=%d, thumbnail, histogram, folder, reselection and drop\n", w, h, exif);
 }
 
 static void test_long_gallery_path() {
@@ -419,6 +544,8 @@ static void cycle() {
 }
 
 int main() {
+    heic_init();
+    auto fixtures = absolute_path(L"tests\\fixtures");
     // All writes including the debug log are confined to a fresh test directory.
     char tmp[MAX_PATH], dir[MAX_PATH];
     DWORD tmp_len = GetTempPathA(MAX_PATH, tmp);
@@ -485,6 +612,8 @@ int main() {
     CHECK(CreateDirectoryA("images", nullptr) && CreateDirectoryA("empty", nullptr));
     CHECK(stbi_write_png("images\\file10.png", 1, 1, 4, pixel, 4));
     CHECK(stbi_write_png("images\\file2.png", 1, 1, 4, pixel, 4));
+    test_heif(fixtures);
+    if (auto photo = _wgetenv(L"CACTUS_TEST_HEIC")) test_camera_heic(photo);
     test_long_gallery_path();
     test_gallery_preview();
     test_thumbnail_window();

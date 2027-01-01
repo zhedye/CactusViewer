@@ -1505,7 +1505,7 @@ bool UI_edit_paint_panel(UI_Image_Edit_Style *style) {
 
 		//~ Paint section
 		UI_text(style->color_text, G->ui_font, style->button_style.font_size, "Paint:");
-		UI_set_disabled_defer((G->files.Count == 0)) {
+		UI_set_disabled_defer(!G->loaded || !G->graphics.paint_canvas_uav) {
 			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
 				UI_get_current_parent(ctx)->style.layout.spacing = v2(10);
 
@@ -1551,7 +1551,7 @@ bool UI_edit_paint_panel(UI_Image_Edit_Style *style) {
 						clear_style.color_bg.active = theme->pos_btn_2;
 						clear_style.size = v2(45, 25);
                         UI_spacer_hor(5);
-						if (UI_button(&clear_style, "Clear")) {
+						if (UI_button(&clear_style, "Clear") && G->graphics.paint_canvas_uav) {
 							const float c[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 							G->graphics.device_ctx->ClearUnorderedAccessViewFloat(G->graphics.paint_canvas_uav, c);
 						}

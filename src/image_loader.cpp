@@ -69,14 +69,16 @@ struct ImageJob {
 };
 
 // For libraries that require a complete input buffer, reject short reads.
-static bool read_image_bytes(const wchar_t *path, std::vector<u8>& bytes) {
+static bool read_image_bytes(const wchar_t *path, std::vector<u8>& bytes, int limit = INT_MAX) {
     std::unique_ptr<FILE, decltype(&fclose)> file(_wfopen(path, L"rb"), fclose);
     if (!file || _fseeki64(file.get(), 0, SEEK_END)) return false;
     auto length = _ftelli64(file.get());
-    if (length <= 0 || length > INT_MAX || _fseeki64(file.get(), 0, SEEK_SET)) return false;
+    if (length <= 0 || length > limit || _fseeki64(file.get(), 0, SEEK_SET)) return false;
     bytes.resize((size_t)length);
     return fread(bytes.data(), 1, bytes.size(), file.get()) == bytes.size();
 }
+
+#include "heif_loader.cpp"
 
 static bool decode_wic(ImageJob& job) {
     ComScope com;
@@ -89,7 +91,9 @@ static bool decode_wic(ImageJob& job) {
     HRESULT hr = factory->CreateDecoderFromFilename(job.path.c_str(), nullptr,
         GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
     if (FAILED(hr)) {
-        if (hr == WINCODEC_ERR_COMPONENTNOTFOUND) job.error = "Unsupported image or missing codec";
+        DLOG_WIC("CreateDecoderFromFilename failed: 0x%08lX", (unsigned long)hr);
+        if (hr == WINCODEC_ERR_COMPONENTNOTFOUND && job.type != TYPE_HEIF)
+            job.error = "Unsupported image or missing codec";
         return false;
     }
     UINT w = 0, h = 0;
@@ -230,6 +234,16 @@ static DWORD WINAPI loader_thread(void *data) {
         case TYPE_WEBP:
         case TYPE_WEBP_ANIM: ok = decode_webp(job); break;
         case TYPE_PPM: ok = decode_ppm(job); break;
+        case TYPE_HEIF:
+            // Preserve WIC support for other codecs carried in a HEIF container.
+            ok = decode_heif(job);
+            if (ok) {
+                DLOG_LOADER("heicdec: %d x %d", job.w, job.h);
+            } else {
+                DLOG_LOADER("heicdec: %s; trying WIC", job.error);
+                ok = decode_wic(job);
+            }
+            break;
         default: ok = decode_wic(job); break;
         }
         if (ok && job.want_histogram && !job.frames) load_histogram(job, before);
@@ -301,7 +315,8 @@ static void finish_image_load() {
     image.has_histo = false;
     image.has_exif = job->has_exif;
     image.exif_info = std::move(job->exif);
-    if (image.has_exif) {
+    // heicdec applies the container's rotation and mirror transforms itself.
+    if (image.has_exif && job->type != TYPE_HEIF) {
         switch (image.exif_info.Orientation) {
             case 3: image.orientation = 2; break;
             case 6: image.orientation = 3; break;

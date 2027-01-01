@@ -409,6 +409,7 @@ struct Signals
 #define TYPE_WEBP_ANIM 3
 #define TYPE_PPM 4
 #define TYPE_MISC 5
+#define TYPE_HEIF 6
 
 enum Sort_Order {
     Sort_Order_Name_Asc = 0,
@@ -579,6 +580,7 @@ struct Global
     int *anim_frame_delays;
 	Texture anim_texture;
     int anim_frames;
+    uint32_t anim_frame_start = 0;
     bool anim_loaded;
     bool settings_visible;
     bool exif_data_visible;

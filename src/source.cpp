@@ -1089,6 +1089,7 @@ static bool load_image_post() {
     if (G->anim_frames) {
         G->anim_texture = create_texture(nullptr, image.w, image.h, true);
         if (!G->anim_texture.srv) { unload_anim_image(); return false; }
+        G->anim_frame_start = get_ticks();
     } else {
         image.texture = create_texture(image.data, image.w, image.h, false);
         free(image.data);
@@ -1150,14 +1151,16 @@ static int check_valid_extention(const wchar_t *EXT) {
     else if (wcscmp(ext, L".webp") == 0)	result = TYPE_WEBP;
     // Portable PixMap
     else if (wcscmp(ext, L".ppm") == 0)		result = TYPE_PPM;
+    else if (!wcscmp(ext, L".heic") || !wcscmp(ext, L".heics") ||
+             !wcscmp(ext, L".heif") || !wcscmp(ext, L".heifs") ||
+             !wcscmp(ext, L".hif") || !wcscmp(ext, L".avif") ||
+             !wcscmp(ext, L".avifs")) result = TYPE_HEIF;
 	// WIC formats:
 	else if (wcscmp(ext, L".3fr")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".ari") 	== 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".arw")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".avci")  == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".avcs")  == 0)   result = TYPE_MISC;
-	else if (wcscmp(ext, L".avif")  == 0)   result = TYPE_MISC;
-	else if (wcscmp(ext, L".avifs") == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".bay")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".bmp")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".cap")   == 0)   result = TYPE_MISC;
@@ -1175,11 +1178,6 @@ static int check_valid_extention(const wchar_t *EXT) {
 	else if (wcscmp(ext, L".erf")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".exif")  == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".fff")   == 0)   result = TYPE_MISC;
-	else if (wcscmp(ext, L".heic")  == 0)   result = TYPE_MISC;
-	else if (wcscmp(ext, L".heics") == 0)   result = TYPE_MISC;
-	else if (wcscmp(ext, L".heif")  == 0)   result = TYPE_MISC;
-	else if (wcscmp(ext, L".heifs") == 0)   result = TYPE_MISC;
-	else if (wcscmp(ext, L".hif")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".ico")   == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".icon")  == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".iiq")   == 0)   result = TYPE_MISC;
@@ -1940,7 +1938,7 @@ static void update_gui() {
 				UI_text(col_label, G->ui_font, font_size_status, " x ");
 				UI_text(col_value, G->ui_font, font_size_status, "%d", G->graphics.main_image.h);
 
-				if (G->files[G->current_file_index].type == TYPE_GIF || G->files[G->current_file_index].type == TYPE_WEBP_ANIM) {
+				if (G->anim_frames > 0) {
 					UI_text(col_label, G->ui_font, font_size_status, " - frames: ");
 					UI_text(col_value, G->ui_font, font_size_status, "%i", G->anim_frames);
 				}
@@ -2800,9 +2798,9 @@ static void update_gui() {
 			UI_separator(2.5, theme->separator);
 			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
 				UI_text(theme->text_header_1, G->ui_font, 12,"Supported codecs: ");
-				UI_text(theme->text_reg_main, G->ui_font, 12,"BMP, GIF, ICO, JPEG, JPEG XR, PNG, TIFF, DDS, WEBP");
+				UI_text(theme->text_reg_main, G->ui_font, 12,"BMP, GIF, ICO, JPEG, JPEG XR, PNG, TIFF, DDS, WebP, HEIC, HEIF, AVIF");
 			}
-			UI_text(theme->text_reg_main, G->ui_font, 10,"(Supports installed codecs for WIC as well, check Microsoft Store to get codecs like HEIF, RAW, or AVIF)");
+			UI_text(theme->text_reg_main, G->ui_font, 10,"Additional formats such as camera RAW can use installed Windows codecs.");
 			UI_separator(2, theme->separator);
 			UI_text(theme->text_header_1, G->ui_font, 13,"Controls:");
 			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
@@ -3053,8 +3051,11 @@ static void paint_render(ID3D11UnorderedAccessView *target_uav, const Shader_Con
 
 static void paint_update()
 {
-    if (!G->loaded || G->files.Count <= 0 || !G->graphics.paint_canvas_uav)
+    if (!G->loaded || G->files.Count <= 0 || !G->graphics.paint_canvas_uav) {
+        G->paint_mode = false;
+        G->paint_last_mouse = { -1.0f, -1.0f };
         return;
+    }
 
     if (keydn(Key_B)) {
         G->paint_mode_toggled = !G->paint_mode_toggled;
@@ -3545,9 +3546,9 @@ static void render() {
 		}
 
 		if (G->files.Count > 0 && !G->files[G->current_file_index].failed) { // check if we have a folder open and no failed to load image
-			if ((G->files[G->current_file_index].type == TYPE_GIF || G->files[G->current_file_index].type == TYPE_WEBP_ANIM) && G->anim_frames > 0) {
-				static uint32_t time = 0;
-				uint32_t delta = get_ticks() - time;
+			if (G->anim_frames > 0) {
+				uint32_t now = get_ticks();
+				uint32_t delta = now - G->anim_frame_start;
 				if (G->anim_play && !G->minimized)
 					G->force_loop = true;
 				if (delta >= G->anim_frame_delays[G->anim_index] && G->anim_play) {
@@ -3555,7 +3556,7 @@ static void render() {
 					if (G->anim_index == G->anim_frames) {
 						G->anim_index = 0;
 					}
-					time = get_ticks();
+					G->anim_frame_start = now;
 				}
                 unsigned char* texture_data_start = G->anim_buffer + size_t(G->anim_index) *
                     size_t(G->anim_texture.size.x) * size_t(G->anim_texture.size.y) * 4;

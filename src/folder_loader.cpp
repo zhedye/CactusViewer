@@ -73,15 +73,23 @@ static BYTE *decode_thumbnail(IWICImagingFactory *factory, const wchar_t *path) 
 static DWORD WINAPI thumbs_thread(void *param) {
     ComScope com;
     ComPtr<IWICImagingFactory> factory;
-    if (FAILED(com.status) || FAILED(CoCreateInstance(CLSID_WICImagingFactory,
-        nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return 1;
+    // HEIF previews do not need COM or a registered Windows codec.
+    if (SUCCEEDED(com.status)) CoCreateInstance(CLSID_WICImagingFactory,
+        nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
     for (int i = 0; i < thumbs.count && !cancel_thumbnails; ++i) {
         int index = thumbs.requests[i];
         const wchar_t *path = G->files[index].file.path;
         BYTE *pixels = nullptr;
         try {
-            if (wcslen(path) < MAX_PATH) pixels = decode_thumbnail(factory.Get(), path);
-            else pixels = decode_thumbnail(factory.Get(), win32_read_path(path).c_str());
+            std::wstring extended;
+            if (wcslen(path) >= MAX_PATH) {
+                extended = win32_read_path(path);
+                path = extended.c_str();
+            }
+            // The extension is immutable; file.type may change on the UI thread.
+            if (check_valid_extention(G->files[index].file.ext) == TYPE_HEIF)
+                pixels = decode_heif_thumbnail(path);
+            if (!pixels && factory) pixels = decode_thumbnail(factory.Get(), path);
         } catch (const std::bad_alloc&) {
             return 1;
         }
