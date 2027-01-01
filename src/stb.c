@@ -37,40 +37,23 @@ static unsigned char *stbi_xload_file(wchar_t const *filename, int *x, int *y, i
 	FILE *f;
 	stbi__context s;
 	unsigned char *result = 0;
-	int size = stbi_convert_wchar_to_utf8(0, 0, filename);
-	char *filename_utf8 = (char *)malloc(size);
-	stbi_convert_wchar_to_utf8(filename_utf8, size, filename);
-
-	if (!(f = stbi__fopen(filename_utf8, "rb")))
+	if (!(f = _wfopen(filename, L"rb")))
 		return stbi__errpuc("can't fopen", "Unable to open file");
 
 	stbi__start_file(&s, f);
 	result = stbi_xload(&s, x, y, frames, delays);
 	fclose(f);
-	free(filename_utf8);
 
 	return result;
 }
 
 static unsigned char *stbi_xload(stbi__context *s, int *x, int *y, int *frames, int **delays)
 {
-	int comp;
-	unsigned char *result = 0;
-
-	if (stbi__gif_test(s))
-		return (unsigned char *)stbi__load_gif_main(s, delays, x, y, frames, &comp, 4);
-
-	stbi__result_info ri;
-	result = (unsigned char *)stbi__load_main(s, x, y, &comp, 4, &ri, 8);
-	*frames = !!result;
-
-	if (ri.bits_per_channel != 8) {
-		STBI_ASSERT(ri.bits_per_channel == 16);
-		result = stbi__convert_16_to_8((stbi__uint16 *)result, *x, *y, 4);
-		ri.bits_per_channel = 8;
-	}
-
-	return result;
+    int comp = 0;
+    *frames = 0;
+    *delays = NULL;
+    if (!stbi__gif_test(s)) return NULL;
+    return (unsigned char *)stbi__load_gif_main(s, delays, x, y, frames, &comp, 4);
 }
 
 #ifdef __cplusplus

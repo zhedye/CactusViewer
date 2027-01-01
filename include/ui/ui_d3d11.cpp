@@ -62,8 +62,8 @@ static ID3DBlob * UI_d3d11_compile_memory(char *shader_code,
                                         const char *target, 
                                         bool free_upon_finish = false) {
 
-    ID3DBlob* blob;
-    ID3DBlob* errors;
+    ID3DBlob* blob = nullptr;
+    ID3DBlob* errors = nullptr;
 
     HRESULT result = D3DCompile(
         shader_code, shader_code_size,
@@ -81,10 +81,12 @@ static ID3DBlob * UI_d3d11_compile_memory(char *shader_code,
         free(shader_code);
 
     if (FAILED(result)) {
-        printf("%*s\n", int(errors->GetBufferSize()), (char *)errors->GetBufferPointer());
+        if (errors) printf("%.*s\n", int(errors->GetBufferSize()), (char *)errors->GetBufferPointer());
         fflush(stdout);
         blob = nullptr;
     }
+    if (errors) errors->Release();
+    if (!blob) exit(EXIT_FAILURE);
     return blob;
 }
 static ID3DBlob * UI_d3d11_compile_file(const char *path,
@@ -101,7 +103,8 @@ static ID3DBlob * UI_d3d11_compile_file(const char *path,
     fseek(file, 0, SEEK_SET);
 
 	char *shader_code = (char *)malloc(shader_code_size);
-    if (fread(shader_code, shader_code_size, 1, file) != 1) {
+    if (!shader_code || fread(shader_code, shader_code_size, 1, file) != 1) {
+        free(shader_code);
         printf("Could not read file %s\n", path);
         fflush(stdout);
         fclose(file);
@@ -121,7 +124,7 @@ void UI_d3d11_init(UI_Context *ctx, ID3D11Device1* device, ID3D11DeviceContext1*
     UI_assert(ctx->backend == UI_Render_Backend_Type::None && "A different backend was already initalized!");
     UI_assert(device != nullptr && "D3D11 device is null! check if device is correctly initialized.");
     UI_assert(device_context != nullptr && "D3D11 device context is null! check if device is correctly initialized.");
-    UI_D3D11_Context *d3d_ctx = (UI_D3D11_Context *)malloc(sizeof(UI_D3D11_Context));
+    UI_D3D11_Context *d3d_ctx = new UI_D3D11_Context{};
     d3d_ctx->device = device;
     d3d_ctx->device_ctx = device_context;
     ctx->backend = UI_Render_Backend_Type::D3D11;
@@ -149,6 +152,8 @@ void UI_d3d11_init(UI_Context *ctx, ID3D11Device1* device, ID3D11DeviceContext1*
     
 	ID3DBlob *ps_blob = UI_d3d11_compile_memory(UI_d3d11_shader_string, shader_len, "PSMain", "ps_5_0");
     err(d3d_ctx->device->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &d3d_ctx->pixel_shader));
+    vs_blob->Release();
+    ps_blob->Release();
 
     D3D11_BUFFER_DESC constant_buffer_desc = {};
     constant_buffer_desc.ByteWidth      = sizeof(UI_D3D11_Constants);
@@ -243,7 +248,7 @@ void UI_d3d11_render(UI_Context *ctx) {
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
     UI_D3D11_Context *d3d_ctx = (UI_D3D11_Context *)ctx->backend_context;
     UI_assert(d3d_ctx != nullptr && "d3d11 UI context not initialized!");
-    if (ctx->vertices.count == 0) return;
+    if (ctx->vertices.count == 0 || ctx->vertices.count > UI_MAX_VERTICES) return;
 
     UI_D3D11_Constants constants;
     constants.resolution.x = ctx->viewport.x;
@@ -253,7 +258,7 @@ void UI_d3d11_render(UI_Context *ctx) {
         constants.texture_size[i].y = d3d_ctx->textures[i].size.y; 
     }
     D3D11_MAPPED_SUBRESOURCE mapped;
-    d3d_ctx->device_ctx->Map(d3d_ctx->constant_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(d3d_ctx->device_ctx->Map(d3d_ctx->constant_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
     memcpy(mapped.pData, &constants, sizeof(UI_D3D11_Constants));
     d3d_ctx->device_ctx->Unmap(d3d_ctx->constant_buffer, 0);
 
@@ -262,6 +267,7 @@ void UI_d3d11_render(UI_Context *ctx) {
     {
         D3D11_MAPPED_SUBRESOURCE mappedResource = {};
         HRESULT hr = d3d_ctx->device_ctx->Map(d3d_ctx->vertex_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource);
+        if (FAILED(hr)) return;
         UI_Vertex* vertexData = (UI_Vertex*)mappedResource.pData;
         memcpy(vertexData, ctx->vertices.data, sizeof(UI_Vertex) * ctx->vertices.count);
         d3d_ctx->device_ctx->Unmap(d3d_ctx->vertex_buffer, 0);
@@ -327,6 +333,22 @@ void UI_d3d11_create_texture(UI_Context *ctx, i32 handle, u8 *data, int w, int h
     texture->size = v2(w, h);
     err(d3d_ctx->device->CreateTexture2D(&texture_desc, &texture_SRD, &texture->texture));
     err(d3d_ctx->device->CreateShaderResourceView(texture->texture, nullptr, &texture->srv));
+}
+
+static void UI_d3d11_shutdown(UI_Context *ctx) {
+    auto d = (UI_D3D11_Context*)ctx->backend_context;
+    if (!d) return;
+    // device and device_ctx are borrowed from the host.
+    for (auto& texture : d->textures) {
+        if (texture.srv) texture.srv->Release();
+        if (texture.texture) texture.texture->Release();
+    }
+    IUnknown *owned[] = {d->factory, d->depth_stencil_state, d->raster_state,
+        d->blend_state, d->sampler_state, d->input_layout, d->vertex_shader,
+        d->pixel_shader, d->constant_buffer, d->vertex_buffer, d->vertex_SRV};
+    for (auto resource : owned) if (resource) resource->Release();
+    delete d;
+    ctx->backend_context = nullptr;
 }
 
 #undef err

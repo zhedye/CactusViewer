@@ -5,9 +5,9 @@ int wmain(int argc, wchar_t **argv) {
 
 #ifdef _WIN32
 #include <fileapi.h>
-    char *appdata = getenv("APPDATA");
-    APPDATA_FOLDER = (char *)malloc(strlen(appdata) + 15);
-    sprintf(APPDATA_FOLDER, "%s\\CactusViewer", appdata);
+    const char *appdata = getenv("APPDATA");
+    std::string settings_dir = std::string(appdata ? appdata : ".") + "\\CactusViewer";
+    APPDATA_FOLDER = &settings_dir[0];
     CreateDirectoryA(APPDATA_FOLDER, NULL);
     
     // Initialize debug logging
@@ -15,18 +15,6 @@ int wmain(int argc, wchar_t **argv) {
     DLOG_INIT("CactusViewer starting up");
     DLOG_INIT("APPDATA_FOLDER: %s", APPDATA_FOLDER);
     
-    // Store exe parent folder.
-    wchar_t exe_path[256];
-    GetModuleFileNameW(0, exe_path, sizeof(exe_path));
-    wchar_t *one_past_slash = exe_path;
-    wchar_t *exe            = exe_path;
-    while (*exe)  {
-        if (*exe++ == L'\\') one_past_slash = exe;
-    }
-    memmove(EXE_FOLDER, exe_path, (one_past_slash - 1 - exe_path) * sizeof(wchar_t));
-    
-    // This tells us where user executed CactusViewer.exe from.
-    GetCurrentDirectoryW(sizeof(CURRENT_FOLDER), CURRENT_FOLDER);
 #else
     APPDATA_FOLDER = "./";
     // TODO(): Store exe folder and current working directory for other platforms.
@@ -35,6 +23,12 @@ int wmain(int argc, wchar_t **argv) {
 	DLOG_INIT("Converting thread to fiber");
 	G->main_loop_fiber =  ConvertThreadToFiber(NULL);
 	G->message_loop_fiber = CreateFiber(0, poll_events, NULL);
+    if (!G->main_loop_fiber || !G->message_loop_fiber) {
+        if (G->message_loop_fiber) DeleteFiber(G->message_loop_fiber);
+        if (G->main_loop_fiber) ConvertFiberToThread();
+        debug_log_close();
+        return 1;
+    }
 
     DLOG_INIT("Calling init_all()");
     init_all();
@@ -43,30 +37,7 @@ int wmain(int argc, wchar_t **argv) {
 		DLOG_INIT("Entering fullscreen mode (from settings)");
 		enter_fullscreen(hwnd);
 	}
-	{
-		DLOG_INIT("Processing command line arguments, argc=%d", argc);
-		// Use immediate loading for startup - load the image first, then scan folder in background
-		if (argc > 1 && !PathIsDirectoryW(argv[1])) {
-			DLOG_FILE("Attempting immediate load of file from argv[1]");
-			debug_log_wstr("FILE", "Path", argv[1]);
-			if (!load_image_immediate(argv[1])) {
-				DLOG_ERROR("load_image_immediate failed - file type not supported");
-				push_alert("File type not supported");
-			} else {
-				DLOG_FILE("load_image_immediate succeeded");
-			}
-		} else {
-			// Directory or no argument - use the old flow
-			DLOG_SCAN("Using old flow (directory or no argument)");
-			int scan = scan_folder(argv[1]);
-			DLOG_SCAN("scan_folder returned %d", scan);
-			if (argc > 1 && scan != SCAN_FAILED) {
-				DLOG_LOADER("Creating loader thread for initial file, index=%u", G->current_file_index);
-				Loader_Thread_Inputs *heap_inputs = create_loader_inputs(argv[1], G->current_file_index, &G->files[G->current_file_index], false);
-				CreateThread(NULL, 0, loader_thread, (LPVOID)heap_inputs, 0, NULL);
-			}
-		}
-	}
+    if (argc > 1) pending_drop_path = argv[1];
 
     while (Running) {
         bool gifmode = false;
@@ -78,135 +49,68 @@ int wmain(int argc, wchar_t **argv) {
         G->show_gui = should_show_gui();
 		G->ui_mouse_hit_test = false;
 
-        if (G->dropped_file) {
-            DLOG_FILE("Processing dropped file");
-            debug_log_wstr("FILE", "Dropped path", global_temp_path);
-            G->loading_dropped_file = true;
-			// Use immediate loading for dropped files - load image first, scan folder in background
-			if (!PathIsDirectoryW(global_temp_path)) {
-				DLOG_FILE("Dropped item is a file, using immediate load");
-				if (!load_image_immediate(global_temp_path)) {
-					DLOG_ERROR("load_image_immediate failed for dropped file");
-					push_alert("File type not supported");
-					G->loading_dropped_file = false;
-				} else {
-					DLOG_FILE("Immediate load succeeded for dropped file");
-				}
-			} else {
-				// Directory dropped - use old flow
-				DLOG_SCAN("Dropped item is a directory, using scan_folder");
-				int scan = scan_folder(global_temp_path);
-				DLOG_SCAN("scan_folder returned %d", scan);
-				if (scan != SCAN_FAILED) {
-					G->loaded = false;
-					DLOG_LOADER("Creating loader thread for first file in dropped directory");
-					Loader_Thread_Inputs *heap_inputs = create_loader_inputs(G->files[0].file.path, 0, &G->files[0], true);
-					CreateThread(NULL, 0, loader_thread, (LPVOID)heap_inputs, 0, NULL);
-				} else {
-					G->loading_dropped_file = false;
-					free(global_temp_path);
-					global_temp_path = nullptr;
-					push_alert("No supported images found in folder");
-				}
-			}
-			G->dropped_file = false;
-        } 
-
+        if (!Running) break;
+        bool changing_file = busy_loading() || !pending_drop_path.empty();
+        process_file_requests();
         get_window_size();
-
-		// Start deferred folder scan once the immediate load completes
-		if (G->pending_folder_scan && G->loaded) {
-			DLOG_SCAN("Starting deferred folder scan");
-			debug_log_wstr("SCAN", "Deferred scan path", G->pending_folder_scan_path);
-			G->pending_folder_scan = false;
-			start_deferred_folder_scan(G->pending_folder_scan_path);
-		}
 
         update_gui();
 		update_logic();
 		process_pending_thumb_uploads();
         render();
 
-        if (G->files.Count > 0) {
-            if ((!G->sorting && !G->scanning_folder && (keyup(Key_Right) || keyup(MouseFr))) || G->signals.next_image) {
-                G->signals.next_image = false;
-
-                if (G->current_file_index < G->files.Count - 1) {
-                    DLOG_NAV("Navigating to NEXT image, current=%u, new=%u, total=%u", 
-                             G->current_file_index, G->current_file_index + 1, G->files.Count);
-                    G->current_file_index++;
-                    G->loaded = false;
-                    debug_log_wstr("NAV", "Loading file", G->files[G->current_file_index].file.path);
-                    Loader_Thread_Inputs *heap_inputs = create_loader_inputs(G->files[G->current_file_index].file.path, G->current_file_index, &G->files[G->current_file_index], false);
-                    CreateThread(NULL, 0, loader_thread, (LPVOID)heap_inputs, 0, NULL);
+        // Do not change the selection while a worker owns a load request.
+        if (G->files.Count && !busy_loading() && pending_drop_path.empty()) {
+            bool next = keyup(Key_Right) || keyup(MouseFr) || G->signals.next_image;
+            bool prev = keyup(Key_Left) || keyup(MouseBk) || G->signals.prev_image;
+            bool reload = G->signals.reload_file;
+            bool remove = G->signals.delete_current_image;
+            G->signals.next_image = G->signals.prev_image = false;
+            G->signals.reload_file = G->signals.delete_current_image = false;
+            u32 index = G->current_file_index;
+            if (remove && !changing_file && !reload) {
+                if (delete_current_image()) {
+                    stop_thumbnails();
+                    G->pending_folder_scan = false;
+                    G->files.erase(&G->files[index]);
+                    if (!G->files.Count) {
+                        G->current_file_index = 0;
+                        discard_image();
+                        set_to_no_file();
+                        SetWindowTextW(hwnd, L"CactusViewer");
+                    } else {
+                        G->current_file_index = min(index, (u32)G->files.Count - 1);
+                        for (int i = 0; i < G->files.Count; ++i) G->files[i].thumb_loaded = false;
+                        start_thumbnails();
+                        start_image_load(G->current_file_index);
+                    }
                 }
+            } else if (reload && G->req_file_index < G->files.Count) {
+                start_image_load(G->req_file_index);
+            } else if (next && index + 1 < G->files.Count) {
+                start_image_load(index + 1);
+            } else if (prev && index > 0) {
+                start_image_load(index - 1);
             }
-            if ((!G->sorting && !G->scanning_folder && (keyup(Key_Left) || keyup(MouseBk)))|| G->signals.prev_image) {
-                G->signals.prev_image = false;
-
-                if (G->current_file_index > 0) {
-                    DLOG_NAV("Navigating to PREV image, current=%u, new=%u, total=%u", 
-                             G->current_file_index, G->current_file_index - 1, G->files.Count);
-                    G->current_file_index--;
-                    G->loaded = false;
-                    debug_log_wstr("NAV", "Loading file", G->files[G->current_file_index].file.path);
-                    Loader_Thread_Inputs *heap_inputs = create_loader_inputs(G->files[G->current_file_index].file.path, G->current_file_index, &G->files[G->current_file_index], false);
-                    CreateThread(NULL, 0, loader_thread, (LPVOID)heap_inputs, 0, NULL);
-                }
-            }
-			if (G->signals.reload_file) {
-				DLOG_NAV("Reload file signal, req_index=%u", G->req_file_index);
-				G->current_file_index = G->req_file_index;
-				G->signals.reload_file = false;
-				debug_log_wstr("NAV", "Reloading file", G->files[G->current_file_index].file.path);
-				Loader_Thread_Inputs *heap_inputs = create_loader_inputs(G->files[G->current_file_index].file.path, G->current_file_index, &G->files[G->current_file_index], false);
-				CreateThread(NULL, 0, loader_thread, (LPVOID)heap_inputs, 0, NULL);
-			}
-			if (G->signals.delete_current_image) {
-				G->signals.delete_current_image = false;
-				wchar_t current_path[CUTE_FILES_MAX_PATH];
-				wcscpy(current_path, G->files[G->current_file_index].file.path);
-				
-				// Determine which file to show after deletion
-				u32 next_index = G->current_file_index;
-				bool has_next = G->current_file_index < G->files.Count - 1;
-				bool has_prev = G->current_file_index > 0;
-				
-				if (delete_current_image()) {
-					// After successful deletion, rescan folder and navigate
-					if (has_next || has_prev) {
-						// Jump to next file, or previous if we were at the end
-						if (!has_next && has_prev) {
-							next_index = G->current_file_index - 1;
-						}
-						// Rescan folder to update file list
-						wchar_t *target_path = nullptr;
-						if (has_next && G->current_file_index + 1 < G->files.Count) {
-							target_path = G->files[G->current_file_index + 1].file.path;
-						} else if (has_prev && G->current_file_index > 0) {
-							target_path = G->files[G->current_file_index - 1].file.path;
-						}
-						if (target_path) {
-							scan_folder(target_path);
-							if (G->files.Count > 0) {
-								G->loaded = false;
-								Loader_Thread_Inputs *heap_inputs = create_loader_inputs(G->files[G->current_file_index].file.path, G->current_file_index, &G->files[G->current_file_index], false);
-								CreateThread(NULL, 0, loader_thread, (LPVOID)heap_inputs, 0, NULL);
-							}
-						}
-					} else {
-						// Last file in folder was deleted
-						G->files.reset_count();
-						set_to_no_file();
-						SetWindowTextW(hwnd, L"CactusViewer");
-					}
-				}
-			}
+        } else {
+            // Never defer a destructive action to a different displayed file.
+            G->signals.delete_current_image = false;
         }
+        if (keyup(MouseL)) G->mouse_dn_hash = 0;
         reset_inputs();
-		if (keyup(MouseL))
-			G->mouse_dn_hash = 0;
     }
+    stop_thumbnails();
+    reap_worker(G->image_worker, INFINITE);
+    reap_worker(G->scan_worker, INFINITE);
+    image_job.reset();
+    scan_job.reset();
+    if (G->thumb_ready) CloseHandle(G->thumb_ready);
+    DeleteCriticalSection(&G->thumb_upload_mutex);
+    G->pending_thumb_uploads.clear();
+    G->files.clear();
+    shutdown_graphics();
+    if (G->message_loop_fiber) DeleteFiber(G->message_loop_fiber);
+    ConvertFiberToThread();
     DLOG_INIT("Main loop ended, saving settings");
     save_settings();
     debug_log_close();
@@ -222,6 +126,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     } 
     int argc;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLine(), &argc);
+    if (!argv) return 1;
     int result = wmain(argc, argv);
+    LocalFree(argv);
     return result;
 }

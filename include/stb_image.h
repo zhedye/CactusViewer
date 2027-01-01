@@ -8002,54 +8002,33 @@ static void *stbi__load_gif_main(stbi__context *s, int **delays, int *x, int *y,
          {
             *x = g.w;
             *y = g.h;
-            ++layers;
             stride = g.w * g.h * 4;
-
-            if (out)
+            if (stride <= 0 || layers >= INT_MAX / stride)
+               goto gif_allocation_failed;
+            if (layers == layers_allocated)
             {
-               void *tmp;
-               if (layers >= layers_allocated)
-               {
-                  layers_allocated += 30;
-                  tmp = (stbi_uc *)STBI_REALLOC_SIZED(out, out_size, layers_allocated * stride);
-               }
-               else
-                  tmp = out;
-
-               if (NULL == tmp)
-               {
-                  STBI_FREE(g.out);
-                  STBI_FREE(g.history);
-                  STBI_FREE(g.background);
-                  return stbi__errpuc("outofmem", "Out of memory");
-               }
-               else
-               {
-                  out = (stbi_uc *)tmp;
-                  out_size = layers * stride;
-               }
-
+               // Keep byte counts representable, and retain both original
+               // pointers until each allocation succeeds.
+               int limit = INT_MAX / stride;
+               int capacity = layers > limit / 2 ? limit : (layers ? 2 * layers : 1);
+               void *tmp = STBI_REALLOC_SIZED(out, out_size, capacity * stride);
+               if (!tmp) goto gif_allocation_failed;
+               out = (stbi_uc *)tmp;
+               out_size = capacity * stride;
                if (delays)
                {
-                  *delays = (int *)STBI_REALLOC_SIZED(*delays, delays_size, sizeof(int) * layers);
-                  delays_size = layers * sizeof(int);
+                  tmp = STBI_REALLOC_SIZED(*delays, delays_size, sizeof(int) * capacity);
+                  if (!tmp) goto gif_allocation_failed;
+                  *delays = (int *)tmp;
+                  delays_size = sizeof(int) * capacity;
                }
+               layers_allocated = capacity;
             }
-            else
-            {
-               out = (stbi_uc *)stbi__malloc(layers * stride);
-               out_size = layers * stride;
-               if (delays)
-               {
-                  *delays = (int *)stbi__malloc(layers * sizeof(int));
-                  delays_size = layers * sizeof(int);
-               }
-            }
-            memcpy(out + ((layers - 1) * stride), u, stride);
+            memcpy(out + layers * stride, u, stride);
+            ++layers;
+            // Disposal method 3 restores the frame preceding the last one.
             if (layers >= 2)
-            {
-               two_back = out - 2 * stride;
-            }
+               two_back = out + (layers - 2) * stride;
 
             if (delays)
             {
@@ -8069,6 +8048,14 @@ static void *stbi__load_gif_main(stbi__context *s, int **delays, int *x, int *y,
 
       *z = layers;
       return out;
+
+gif_allocation_failed:
+      STBI_FREE(g.out);
+      STBI_FREE(g.history);
+      STBI_FREE(g.background);
+      STBI_FREE(out);
+      if (delays) { STBI_FREE(*delays); *delays = NULL; }
+      return stbi__errpuc("outofmem", "GIF too large or out of memory");
    }
    else
    {

@@ -511,31 +511,26 @@ struct Global
     dynarray <File_Data> files;
     u32 current_file_index;
     u32 req_file_index;
-    CRITICAL_SECTION id_mutex;
-    CRITICAL_SECTION mutex;
-    CRITICAL_SECTION sort_mutex;
-    CRITICAL_SECTION thumbs_mutex;
-    CRITICAL_SECTION imgui_mutex;
     CRITICAL_SECTION thumb_upload_mutex;
     dynarray<Pending_Thumb_Upload> pending_thumb_uploads;
     Signals signals;
     Alert alert;
 
-	IWICImagingFactory* wic_factory = NULL;
 
     bool keep_menu = false;
     bool loaded = false;
     bool sorting = false;
     bool scanning_folder = false;
     bool pending_folder_scan = false;
-    wchar_t *pending_folder_scan_path = nullptr;
     bool settings_applied = false;
     bool unicode_font_loaded = false;
     bool imgui_in_frame = false;
     bool show_gui = false;
 	bool gui_disabled = false; //inter-frame value, not cross-frame! used by gui functions
 	bool gui_disabled_backup = false;
-	HANDLE folder_scan_event = NULL;
+    HANDLE scan_worker = nullptr;
+    HANDLE image_worker = nullptr;
+    HANDLE thumb_worker = nullptr;
 
     float scale = 1;
     float truescale = 1;
@@ -548,7 +543,7 @@ struct Global
 
 	bool force_loop;
 	i32 force_loop_frames;
-	HANDLE loader_event;
+    HANDLE thumb_ready = nullptr;
 
 	LPVOID main_loop_fiber = NULL;
 	LPVOID message_loop_fiber = NULL;
@@ -587,8 +582,6 @@ struct Global
     bool anim_loaded;
     bool settings_visible;
     bool exif_data_visible;
-    bool dropped_file;
-    bool loading_dropped_file;
 
     int32_t settings_resetpos;
     int32_t settings_resetzoom;

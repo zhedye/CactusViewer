@@ -1565,7 +1565,7 @@ void UI_image_edit_button(UI_Button_Style *style, char* label) {
 	UI_tooltip("Toggle Edit/Paint panel (Tab)");
 }
 
-static int scan_folder(wchar_t *path);
+static void refresh_folder();
 static void shuffle_folder();
 
 bool UI_files_reload_menu(UI_Button_Style *button_style, UI_Button_Style *button_style_inside, char* label) {
@@ -1603,7 +1603,7 @@ bool UI_files_reload_menu(UI_Button_Style *button_style, UI_Button_Style *button
 		}
 		UI_push_parent_defer(ctx, popup) {
 			if (UI_button(button_style_inside, "reload folder")) {
-				scan_folder(G->files[G->current_file_index].file.path);
+				refresh_folder();
 				metadata->open = false;
 			}
 			UI_set_disabled_defer(G->scanning_folder) {
@@ -1773,5 +1773,4 @@ bool UI_histogram(UI_Histogram_Style *style, char* label) {
 
 	return popup_open;
 }
-
 

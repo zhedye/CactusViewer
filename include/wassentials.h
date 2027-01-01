@@ -40,8 +40,8 @@ struct Dynarray
 
     inline T*           begin()                             { return data; }
     inline const T*     begin() const                       { return data; }
-    inline T*           end()                               { return data + count * sizeof(T); }
-    inline const T*     end() const                         { return data + count * sizeof(T); }
+    inline T*           end()                               { return data + count; }
+    inline const T*     end() const                         { return data + count; }
     inline T&           front()                             { assert(count > 0); return data[0]; }
     inline const T&     front() const                       { assert(count > 0); return data[0]; }
     inline T&           back()                              { assert(count > 0); return data[count - 1]; }
@@ -58,7 +58,7 @@ struct Dynarray
         if (new_capacity <= capacity) return;
         T* new_data(nullptr);
         new_data = (T*)realloc(data, (size_t)new_capacity * sizeof(T));
-        assert(new_data != nullptr);
+        if (!new_data) throw std::bad_alloc();
         data = new_data;
         capacity = new_capacity;
     }
@@ -72,16 +72,22 @@ struct Dynarray
     }
     inline void         pop_back()                          { assert(count > 0); count--; }
     inline void         push_front(const T& v)              { if (count == 0) push_back(v); else insert(data, v); }
-    inline T*           erase(const T* it)                  { assert(it >= data && it < data + count * sizeof(T)); const ptrdiff_t off = it - data; memmove(data + off, data + off + 1, ((size_t)count - (size_t)off - 1) * sizeof(T)); count--; return data + off; }
-    inline T*           erase(const T* it, const T* it_last){ assert(it >= data && it < data + count * sizeof(T) && it_last > it && it_last <= data + count * sizeof(T)); const ptrdiff_t count = it_last - it; const ptrdiff_t off = it - data; memmove(data + off, data + off + count, ((size_t)count - (size_t)off - (size_t)count) * sizeof(T)); count -= (int)count; return data + off; }
-    inline T*           erase_unsorted(const T* it)         { assert(it >= data && it < data + count * sizeof(T));  const ptrdiff_t off = it - data; if (it < data + count * sizeof(T) - 1) memcpy(data + off, data + count * sizeof(T) - 1, sizeof(T)); count--; return data + off; }
-    inline T*           insert(const T* it, const T& v)     { assert(it >= data && it <= data + count * sizeof(T)); const ptrdiff_t off = it - data; if (count == capacity) reserve(_grow_capacity(count + 1)); if (off < (int)count) memmove(data + off + 1, data + off, ((size_t)count - (size_t)off) * sizeof(T)); memcpy(&data[off], &v, sizeof(v)); count++; return data + off; }
-    inline bool         contains(const T& v) const          { const T* data = data;  const T* data_end = data + count * sizeof(T); while (data < data_end) if (*data++ == v) return true; return false; }
-    inline T*           find(const T& v)                    { T* data = data;  const T* data_end = data + count * sizeof(T); while (data < data_end) if (*data == v) break; else ++data; return data; }
-    inline const T*     find(const T& v) const              { const T* data = data;  const T* data_end = data + count * sizeof(T); while (data < data_end) if (*data == v) break; else ++data; return data; }
-    inline bool         find_erase(const T& v)              { const T* it = find(v); if (it < data + count * sizeof(T)) { erase(it); return true; } return false; }
-    inline bool         find_erase_unsorted(const T& v)     { const T* it = find(v); if (it < data + count * sizeof(T)) { erase_unsorted(it); return true; } return false; }
-    inline int          index_from_ptr(const T* it) const   { assert(it >= data && it < data + count * sizeof(T)); const ptrdiff_t off = it - data; return (int)off; }
+    inline T*           erase(const T* it)                  { assert(it >= data && it < data + count); const ptrdiff_t off = it - data; memmove(data + off, data + off + 1, ((size_t)count - (size_t)off - 1) * sizeof(T)); count--; return data + off; }
+    inline T* erase(const T* it, const T* it_last) {
+        assert(it >= data && it <= it_last && it_last <= data + count);
+        const ptrdiff_t off = it - data, removed = it_last - it;
+        memmove(data + off, it_last, (count - off - removed) * sizeof(T));
+        count -= (int)removed;
+        return data + off;
+    }
+    inline T*           erase_unsorted(const T* it)         { assert(it >= data && it < data + count);  const ptrdiff_t off = it - data; if (it < data + count - 1) memcpy(data + off, data + count - 1, sizeof(T)); count--; return data + off; }
+    inline T*           insert(const T* it, const T& v)     { assert(it >= data && it <= data + count); const ptrdiff_t off = it - data; if (count == capacity) reserve(_grow_capacity(count + 1)); if (off < (int)count) memmove(data + off + 1, data + off, ((size_t)count - (size_t)off) * sizeof(T)); memcpy(&data[off], &v, sizeof(v)); count++; return data + off; }
+    inline bool         contains(const T& v) const          { const T* data = this->data;  const T* data_end = data + count; while (data < data_end) if (*data++ == v) return true; return false; }
+    inline T*           find(const T& v)                    { T* data = this->data;  const T* data_end = data + count; while (data < data_end) if (*data == v) break; else ++data; return data; }
+    inline const T*     find(const T& v) const              { const T* data = this->data;  const T* data_end = data + count; while (data < data_end) if (*data == v) break; else ++data; return data; }
+    inline bool         find_erase(const T& v)              { const T* it = find(v); if (it < data + count) { erase(it); return true; } return false; }
+    inline bool         find_erase_unsorted(const T& v)     { const T* it = find(v); if (it < data + count) { erase_unsorted(it); return true; } return false; }
+    inline int          index_from_ptr(const T* it) const   { assert(it >= data && it < data + count); const ptrdiff_t off = it - data; return (int)off; }
     inline void         reverse_order()                     {
         assert(count > 0);
         T temp;
@@ -117,7 +123,7 @@ struct StableDynarray
     int                 capacity;
     T*                  data;
     int                 iter;
-	uint64_t			reserved_bytes;
+	uint64_t			reserved_bytes = 0;
 
     // Provide standard typedefs but we don't use them ourselves.
     typedef T                   value_type;
@@ -142,8 +148,8 @@ struct StableDynarray
 
     inline T*           begin()                             { return data; }
     inline const T*     begin() const                       { return data; }
-    inline T*           end()                               { return data + count * sizeof(T); }
-    inline const T*     end() const                         { return data + count * sizeof(T); }
+    inline T*           end()                               { return data + count; }
+    inline const T*     end() const                         { return data + count; }
     inline T&           front()                             { assert(count > 0); return data[0]; }
     inline const T&     front() const                       { assert(count > 0); return data[0]; }
     inline T&           back()                              { assert(count > 0); return data[count - 1]; }
@@ -156,7 +162,7 @@ struct StableDynarray
 	inline uint64_t _round_up_to_page(uint64_t bytes) const {
 		const static uint64_t page_size = 4096;
 		uint64_t mask = page_size - 1;
-		if (bytes & mask == 0)
+		if ((bytes & mask) == 0)
 		{
 			return bytes;
 		}
@@ -176,12 +182,16 @@ struct StableDynarray
 
         T* new_data = (T*)VirtualAlloc(0, new_reserve_bytes, MEM_RESERVE, PAGE_NOACCESS);
 		reserved_bytes = new_reserve_bytes;
-        assert(new_data != nullptr);
+        if (!new_data) throw std::bad_alloc();
 
 		uint64_t new_capacity_bytes = new_capacity * sizeof(T);
-		int commit_bytes = _round_up_to_page(new_capacity_bytes);
+		uint64_t commit_bytes = _round_up_to_page(new_capacity_bytes);
 
-		VirtualAlloc(new_data, commit_bytes, MEM_COMMIT, PAGE_READWRITE);
+        if (commit_bytes > reserved_bytes || !VirtualAlloc(new_data, commit_bytes, MEM_COMMIT, PAGE_READWRITE)) {
+            VirtualFree(new_data, 0, MEM_RELEASE);
+            reserved_bytes = 0;
+            throw std::bad_alloc();
+        }
 
         data = new_data;
         capacity = new_capacity;
@@ -191,14 +201,17 @@ struct StableDynarray
 		uint64_t current_bytes = _round_up_to_page(capacity * sizeof(T));
 		uint64_t new_bytes = _round_up_to_page(new_capacity * sizeof(T));
 
-		if (new_bytes <= current_bytes)
+        if (new_capacity <= capacity) return;
+        if (new_bytes > reserved_bytes) throw std::bad_alloc();
+        if (new_bytes <= current_bytes)
 		{
-			return;
+            capacity = new_capacity;
+            return;
 		}
 
-		assert(new_bytes < reserved_bytes);
+
 		char* data_bytes = (char*)data;
-		VirtualAlloc(data_bytes + current_bytes, new_bytes - current_bytes, MEM_COMMIT, PAGE_READWRITE);
+        if (!VirtualAlloc(data_bytes + current_bytes, new_bytes - current_bytes, MEM_COMMIT, PAGE_READWRITE)) throw std::bad_alloc();
 		capacity = new_capacity;
 	}
 
@@ -210,18 +223,24 @@ struct StableDynarray
     }
     inline void         pop_back()                          { assert(count > 0); count--; }
     inline void         push_front(const T& v)              { if (count == 0) push_back(v); else insert(data, v); }
-    inline T*           erase(const T* it)                  { assert(it >= data && it < data + count * sizeof(T)); const ptrdiff_t off = it - data; memmove(data + off, data + off + 1, ((size_t)count - (size_t)off - 1) * sizeof(T)); count--; return data + off; }
-    inline T*           erase(const T* it, const T* it_last){ assert(it >= data && it < data + count * sizeof(T) && it_last > it && it_last <= data + count * sizeof(T)); const ptrdiff_t count = it_last - it; const ptrdiff_t off = it - data; memmove(data + off, data + off + count, ((size_t)count - (size_t)off - (size_t)count) * sizeof(T)); count -= (int)count; return data + off; }
-    inline T*           erase_unsorted(const T* it)         { assert(it >= data && it < data + count * sizeof(T));  const ptrdiff_t off = it - data; if (it < data + count * sizeof(T) - 1) memcpy(data + off, data + count * sizeof(T) - 1, sizeof(T)); count--; return data + off; }
+    inline T*           erase(const T* it)                  { assert(it >= data && it < data + count); const ptrdiff_t off = it - data; memmove(data + off, data + off + 1, ((size_t)count - (size_t)off - 1) * sizeof(T)); count--; return data + off; }
+    inline T* erase(const T* it, const T* it_last) {
+        assert(it >= data && it <= it_last && it_last <= data + count);
+        const ptrdiff_t off = it - data, removed = it_last - it;
+        memmove(data + off, it_last, (count - off - removed) * sizeof(T));
+        count -= (int)removed;
+        return data + off;
+    }
+    inline T*           erase_unsorted(const T* it)         { assert(it >= data && it < data + count);  const ptrdiff_t off = it - data; if (it < data + count - 1) memcpy(data + off, data + count - 1, sizeof(T)); count--; return data + off; }
 
-	inline T*           insert(const T* it, const T& v)     { assert(it >= data && it <= data + count * sizeof(T)); const ptrdiff_t off = it - data; if (count == capacity) commit(_grow_capacity(count + 1)); if (off < (int)count) memmove(data + off + 1, data + off, ((size_t)count - (size_t)off) * sizeof(T)); memcpy(&data[off], &v, sizeof(v)); count++; return data + off; }
+	inline T*           insert(const T* it, const T& v)     { assert(it >= data && it <= data + count); const ptrdiff_t off = it - data; if (count == capacity) commit(_grow_capacity(count + 1)); if (off < (int)count) memmove(data + off + 1, data + off, ((size_t)count - (size_t)off) * sizeof(T)); memcpy(&data[off], &v, sizeof(v)); count++; return data + off; }
 
-	inline bool         contains(const T& v) const          { const T* data = data;  const T* data_end = data + count * sizeof(T); while (data < data_end) if (*data++ == v) return true; return false; }
-    inline T*           find(const T& v)                    { T* data = data;  const T* data_end = data + count * sizeof(T); while (data < data_end) if (*data == v) break; else ++data; return data; }
-    inline const T*     find(const T& v) const              { const T* data = data;  const T* data_end = data + count * sizeof(T); while (data < data_end) if (*data == v) break; else ++data; return data; }
-    inline bool         find_erase(const T& v)              { const T* it = find(v); if (it < data + count * sizeof(T)) { erase(it); return true; } return false; }
-    inline bool         find_erase_unsorted(const T& v)     { const T* it = find(v); if (it < data + count * sizeof(T)) { erase_unsorted(it); return true; } return false; }
-    inline int          index_from_ptr(const T* it) const   { assert(it >= data && it < data + count * sizeof(T)); const ptrdiff_t off = it - data; return (int)off; }
+	inline bool         contains(const T& v) const          { const T* data = this->data;  const T* data_end = data + count; while (data < data_end) if (*data++ == v) return true; return false; }
+    inline T*           find(const T& v)                    { T* data = this->data;  const T* data_end = data + count; while (data < data_end) if (*data == v) break; else ++data; return data; }
+    inline const T*     find(const T& v) const              { const T* data = this->data;  const T* data_end = data + count; while (data < data_end) if (*data == v) break; else ++data; return data; }
+    inline bool         find_erase(const T& v)              { const T* it = find(v); if (it < data + count) { erase(it); return true; } return false; }
+    inline bool         find_erase_unsorted(const T& v)     { const T* it = find(v); if (it < data + count) { erase_unsorted(it); return true; } return false; }
+    inline int          index_from_ptr(const T* it) const   { assert(it >= data && it < data + count); const ptrdiff_t off = it - data; return (int)off; }
     inline void         reverse_order()                     {
         assert(count > 0);
         T temp;
@@ -258,8 +277,8 @@ struct String8
     inline String8(const char * src)                       { count = capacity = 0; data = nullptr; operator=(src); }
     inline String8(const char * src, int size )            { count = capacity = 0; data = nullptr; resize(size + 1);
                                                               memcpy(data, src, size); data[size] = '\0';}
-    inline String8& operator=(const String8& src)          { free(data); reset_count(); resize(src.count); memcpy(data, src.data, (size_t)count * sizeof(char)); return *this; }
-    inline String8& operator=(const char * src)            { free(data); reset_count(); resize(strlen(src)+ 1 ); memcpy(data, src, strlen(src)+ 1 ); return *this; }
+    inline String8& operator=(const String8& src) { if (this != &src) { resize(src.count); if (count) memcpy(data, src.data, count); } return *this; }
+    inline String8& operator=(const char *src) { resize((int)strlen(src) + 1); memmove(data, src, count); return *this; }
     inline ~String8()                                      { } // all of the universe's evil comes from destructors calling themselves willy nilly, do not, and I mean it, do not touch this.
 
     inline void     clear()                                 { if (data) { count = capacity = 0; free(data); data = nullptr;} }
@@ -280,7 +299,7 @@ struct String8
     inline void     reserve(int new_capacity)               { if (new_capacity <= capacity) return;
                                                               char* new_data(nullptr);
                                                               new_data = (char*)realloc(data, (size_t)new_capacity * sizeof(char));
-                                                              assert(new_data != nullptr);
+                                                              if (!new_data) throw std::bad_alloc();
                                                               data = new_data;
                                                               capacity = new_capacity; }
     String8        &operator+= (String8 rhs)                { resize(count + rhs.count); memcpy(data, rhs.data, rhs.count); return *this;}

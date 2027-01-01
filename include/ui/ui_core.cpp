@@ -9,7 +9,7 @@ char *UI_tprintf(UI_Context *ctx, char* format, ...) {
 	va_end(args);
 
 	if (ctx->string_storage_size + bytes > ctx->string_storage_capacity) {
-		UI_assert(!"Out of string storage memory.");
+		return "";
 	}
 	char *at = ctx->string_storage + ctx->string_storage_size;
 	//char *at = (char*)malloc(bytes);
@@ -211,12 +211,15 @@ char* UI_sprintf(StableDynarray<char>* string_array, const char *format, ...) {
 	int size = vsnprintf(0, 0, format, va);
 	char* result = 0;
 
-	if (string_array->count + size + 1 < string_array->capacity)
+	va_end(va);
+	if (size < 0 || size >= INT_MAX - string_array->count) return "";
+	if (string_array->count + size + 1 > string_array->capacity)
 	{
 		string_array->commit(string_array->_grow_capacity(string_array->count + size + 1));
 	}
 
-	if (size >= 0) { 
+	va_start(va, format);
+	if (size >= 0) {
 		result = &string_array->data[string_array->count];
 		vsnprintf(&string_array->data[string_array->count], size + 1, format, va);
 		string_array->count += size + 1;
@@ -282,18 +285,26 @@ UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_s
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
     UI_assert(ctx->backend != UI_Render_Backend_Type::None && "No render backend is initialized!");
 
+    FT_Face face = nullptr;
+    if (FT_New_Memory_Face(ctx->ft_lib, data, file_size, 0, &face)) return nullptr;
     UI_Font newfont = {0};
     ctx->fonts.push_back(newfont);
     UI_Font *font = &ctx->fonts.back();
-
-    FT_Face face;
-    FT_New_Memory_Face(ctx->ft_lib, data, file_size, 0, &face);
 
     int char_count = ASCII_end - ASCII_start + 1;
     font->char_count = char_count;
 
     font->sizes = (int *)malloc(sizeof(int) * sizes_count);
     font->true_sizes = (int *)malloc(sizeof(int) * sizes_count);
+    auto fail_font = [&]() -> UI_Font* {
+        free(font->sizes);
+        free(font->true_sizes);
+        free(font->char_info);
+        ctx->fonts.pop_back();
+        FT_Done_Face(face);
+        return nullptr;
+    };
+    if (!font->sizes || !font->true_sizes) return fail_font();
     for (int i = 0; i < sizes_count; i++) {
         font->sizes[i] = sizes[i];
         font->true_sizes[i] = 0;
@@ -306,6 +317,12 @@ UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_s
     u8 *pixels_RGBA = (u8 *)calloc(w * h * 4, sizeof(u8));
     int pen_x = 0, pen_y = 0;
     font->char_info = (UI_Font_Glyph_Info *)malloc(sizeof(UI_Font_Glyph_Info) * char_count * sizes_count);
+    auto fail_atlas = [&]() -> UI_Font* {
+        free(pixels_RGB);
+        free(pixels_RGBA);
+        return fail_font();
+    };
+    if (!pixels_RGB || !pixels_RGBA || !font->char_info) return fail_atlas();
     font->sizes_count = sizes_count;
     int max_height_row = 0;
     for (int size_index = 0; size_index < sizes_count; size_index++) {
@@ -313,7 +330,7 @@ UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_s
         FT_Set_Char_Size(face, 0, size_h, 0, 0);
         FT_BBox bbox = face->bbox;
         for (int ASCII_code = ASCII_start; ASCII_code <= ASCII_end; ASCII_code++) {
-            FT_Load_Char(face, ASCII_code, FT_LOAD_RENDER | FT_LOAD_TARGET_LCD);
+            if (FT_Load_Char(face, ASCII_code, FT_LOAD_RENDER | FT_LOAD_TARGET_LCD)) return fail_atlas();
             FT_GlyphSlot glyph_slot = face->glyph;
             size_t offset = char_count * size_index;
             UI_Font_Glyph_Info* target_char = &font->char_info[offset + ASCII_code - ASCII_start];
@@ -323,6 +340,8 @@ UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t file_s
 			    pen_y += max_height_row;
                 max_height_row = 0;
 		    }
+            if (bitmap->width % 3 || bitmap->width / 3 > w - pen_x ||
+                pen_y > h || bitmap->rows > h - pen_y) return fail_atlas();
             for(int row = 0; row < bitmap->rows; ++row){
 		    	for(int col = 0; col < bitmap->width; col += 3){
 		    		int x = pen_x + col / 3;
@@ -376,11 +395,17 @@ UI_Font *UI_load_font_file(UI_Context *ctx, char *path, int ASCII_start, int ASC
     unsigned char *buffer = nullptr;
 
     FILE *file = fopen(path, "rb");
+    if (!file) return nullptr;
     fseek(file, 0, SEEK_END);
     size = ftell(file);
+    if (size <= 0) { fclose(file); return nullptr; }
     fseek(file, 0, SEEK_SET);
     buffer = (unsigned char *)malloc(size);
-    fread(buffer, size, 1, file);
+    if (!buffer || fread(buffer, size, 1, file) != 1) {
+        fclose(file);
+        free(buffer);
+        return nullptr;
+    }
     fclose(file);
 
     UI_Font *F = UI_load_font_memory(ctx, buffer, size, ASCII_start, ASCII_end, sizes, sizes_count);
@@ -451,6 +476,13 @@ UI_Block_Data UI_find_else_allocate_data(UI_Context *ctx, u32 hash, size_t size,
 //	block->data.block_key = 0;
 //}
 
+static int UI_glyph_index(const UI_Font *font, unsigned char code) {
+    int index = int(code) - font->first;
+    if (index >= 0 && index < font->char_count) return index;
+    int fallback = '?' - font->first;
+    return fallback >= 0 && fallback < font->char_count ? fallback : 0;
+}
+
 int UI_measure_text_upto_pixels(UI_Context *ctx, UI_Font *font, u16 size, char *buff, i16 up_to, i16 length = -1) {
     UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
     UI_assert(ctx->initialized && "UI context wasn't initialized!");
@@ -471,7 +503,7 @@ int UI_measure_text_upto_pixels(UI_Context *ctx, UI_Font *font, u16 size, char *
     for (i = 0; i < length; i++) {
         if (w >= up_to) break;
         if (buff[i] == '#') break;
-        UI_Font_Glyph_Info* target_char = &font->char_info[offset + buff[i] - font->first];
+        UI_Font_Glyph_Info* target_char = &font->char_info[offset + UI_glyph_index(font, buff[i])];
         int local_y1 = target_char->y_off;
         int local_y0 = local_y1 - abs(target_char->y1 - target_char->y0);
         UI_assert(local_y0 <= local_y1);
@@ -506,7 +538,7 @@ v2 UI_measure_text(UI_Context *ctx, UI_Font *font, u16 size, char *buff, i16 len
     for (int i = 0; i < length; i++) {
         if (buff[i] == '#') break;
         if (buff[i] == 0) break;
-        UI_Font_Glyph_Info* target_char = &font->char_info[offset + buff[i] - font->first];
+        UI_Font_Glyph_Info* target_char = &font->char_info[offset + UI_glyph_index(font, buff[i])];
         int local_y1 = target_char->y_off;
         int local_y0 = local_y1 - abs(target_char->y1 - target_char->y0);
         UI_assert(local_y0 <= local_y1);
@@ -552,7 +584,7 @@ v2 UI_push_text(
     size_t offset = font->char_count * size_index;
     for (int i = 0; i < length; i++) {
         //if (buff[i] == '#') break;
-        UI_Font_Glyph_Info* target_char = &font->char_info[offset + buff[i] - font->first];
+        UI_Font_Glyph_Info* target_char = &font->char_info[offset + UI_glyph_index(font, buff[i])];
         UI_Rect src;
         src.x = target_char->x0;
         src.y = target_char->y0;
@@ -599,9 +631,7 @@ v2 UI_push_text(
  * @param UI_Context *ctx : pointer to a UI_Context struct allocated by the user in memory.
  * **/
 UI_Context * UI_init_context() {
-    UI_Context *ctx = (UI_Context *)malloc(sizeof(UI_Context));
-    UI_assert(ctx != nullptr);
-    memset(ctx, 0, sizeof(*ctx));
+    UI_Context *ctx = new UI_Context{};
     // TODO(Wassim): We REALLY need an arena allocator, all this binary tree is run by pointers
     // this is just a placeholder hack that should be changed later!
 	ctx->buffers[0].init_reserve(GB(4), 5000);
@@ -637,6 +667,31 @@ UI_Context * UI_init_context() {
 
     ctx->initialized = true;
     return ctx;
+}
+
+static void UI_shutdown(UI_Context *ctx) {
+    if (ctx->backend == UI_Render_Backend_Type::D3D11)
+        UI_d3d11_shutdown(ctx);
+    for (auto& frame : ctx->buffers) {
+        for (int i = 0; i < frame.count; ++i) frame[i].string.clear();
+        frame.clear();
+    }
+    for (int i = 0; i < ctx->data_chunks.count; ++i) free(ctx->data_chunks[i].buffer);
+    for (int i = 0; i < ctx->fonts.count; ++i) {
+        free(ctx->fonts[i].sizes);
+        free(ctx->fonts[i].true_sizes);
+        free(ctx->fonts[i].char_info);
+    }
+    ctx->parents.clear();
+    ctx->hashes.clear();
+    ctx->data_chunks.clear();
+    ctx->blocks_hit_test.clear();
+    ctx->strings.clear();
+    ctx->fonts.clear();
+    ctx->vertices.clear();
+    free(ctx->string_storage);
+    if (ctx->ft_lib) FT_Done_FreeType(ctx->ft_lib);
+    delete ctx;
 }
 
 //void UI_push_ID_(UI_Context *ctx, char* label) {
@@ -783,7 +838,10 @@ void UI_begin_frame(UI_Context *ctx, u64 ms_since_last_frame) {
     ctx->frame_id++;
     ctx->unique_counter = 0;
 	ctx->strings.count = 0;
-	UI_get_current_frame_buffer(ctx)->count = 0;
+	// This buffer is two frames old. Keep the other buffer for hit tests.
+	auto frame = UI_get_current_frame_buffer(ctx);
+	for (int i = 0; i < frame->count; ++i) (*frame)[i].string.clear();
+	frame->reset_count();
 
     // Reset the tree
     ctx->viewport = _v2(get_client_size());
@@ -1221,8 +1279,6 @@ void UI_render(UI_Context *ctx) {
         case UI_Render_Backend_Type::D3D11: UI_d3d11_render(ctx); break;
     }
 }
-
-
 
 
 

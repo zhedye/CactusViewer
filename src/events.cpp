@@ -53,7 +53,7 @@ static void mouse_up(int key, HWND hWnd) {
     }
 }
 
-static void set_framebuffer_size(Graphics *ctx, iv2 size, bool set_dpi = false);
+static void set_framebuffer_size(Graphics *ctx, iv2 size);
 
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
     Keys *K = &G->keys;
@@ -67,8 +67,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         case WM_SIZE:
         {
-            RECT rect;
-            GetClientRect(hwnd, &rect);
+            RECT rect = {};
+            if (!GetClientRect(hWnd, &rect)) break;
             WW = rect.right - rect.left;
             WH = rect.bottom - rect.top;
             set_framebuffer_size(&G->graphics,  iv2(WW, WH));
@@ -76,31 +76,32 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             G->minimized = false;
             if (wParam == SIZE_MINIMIZED)
                 G->minimized = true;
-            SwitchToFiber(G->main_loop_fiber);
+            // SetWindowPos can send WM_SIZE synchronously on the main fiber.
+            if (G->message_loop_fiber && GetCurrentFiber() == G->message_loop_fiber)
+                SwitchToFiber(G->main_loop_fiber);
             break;
         }
         case WM_DPICHANGED:
         {
-            RECT rect;
-            GetClientRect(hwnd, &rect);
+            RECT rect = {};
+            if (!GetClientRect(hWnd, &rect)) break;
             WW = rect.right - rect.left;
             WH = rect.bottom - rect.top;
-            set_framebuffer_size(&G->graphics,  iv2(WW, WH), true);
-            
-            G->minimized = false;
-            if (wParam == SIZE_MINIMIZED)
-                G->minimized = true;
+            set_framebuffer_size(&G->graphics, iv2(WW, WH));
             
             break;
         }
         case WM_DROPFILES:  {
-            if (!G->loading_dropped_file) {
-                UINT length = DragQueryFile((HDROP)wParam, /*only first one is handled*/ 0, NULL, 0);
-                global_temp_path = (wchar_t *)malloc((length + 1) * sizeof(wchar_t));
-                DragQueryFileW((HDROP)wParam, /*only first one is handled*/ 0, global_temp_path, length + 1);
-                int i = 0;
+            HDROP drop = (HDROP)wParam;
+            UINT length = DragQueryFileW(drop, 0, nullptr, 0);
+            if (length) {
+                std::wstring path(length + 1, L'\0');
+                if (DragQueryFileW(drop, 0, &path[0], length + 1) == length) {
+                    path.resize(length);
+                    pending_drop_path = std::move(path);
+                }
             }
-            G->dropped_file = true;
+            DragFinish(drop);
             break;
         }
         case WM_MOUSEMOVE: {
@@ -293,8 +294,7 @@ void WIN_DPI_Point(LONG *xOut, LONG *yOut) {
 }
 
 void run_loop(MSG *msg) {
-	while (PeekMessage(msg, hwnd, 0, 0, PM_NOREMOVE)) {
-		GetMessage(msg, nullptr, 0, 0);
+	while (PeekMessage(msg, nullptr, 0, 0, PM_REMOVE)) {
 		TranslateMessage(msg);
 		DispatchMessage(msg);
 		if (msg->message == WM_QUIT) Running = false;
@@ -302,23 +302,15 @@ void run_loop(MSG *msg) {
 }
 
 void wait_loop(MSG *msg) {
-	while (true) {
-		DWORD result = MsgWaitForMultipleObjects(
-                                                 1,              	
-                                                 &G->loader_event,   
-                                                 FALSE,
-                                                 INFINITE,
-                                                 QS_ALLINPUT
-                                                 );
-        
-		if (result == WAIT_OBJECT_0) {
-			ResetEvent(G->loader_event); 
-			break;
-		} else if (result == WAIT_OBJECT_0 + 1) {
-			run_loop(msg);
-			break;
-		}
-	}
+    // A worker handle becomes signaled only after all of its writes finish.
+    HANDLE handles[4];
+    DWORD count = 0;
+    if (G->image_worker) handles[count++] = G->image_worker;
+    if (G->scan_worker) handles[count++] = G->scan_worker;
+    if (G->thumb_worker) handles[count++] = G->thumb_worker;
+    if (G->thumb_ready) handles[count++] = G->thumb_ready;
+    MsgWaitForMultipleObjectsEx(count, handles, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    run_loop(msg);
 }
 
 static void CALLBACK poll_events(void* lpParameter) {

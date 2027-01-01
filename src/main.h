@@ -1,6 +1,14 @@
 #pragma once
 
 #define UNICODE
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+#include <wrl/client.h>
+
 #include "debug_log.h"
 #include <d3d11.h>
 #include <d3d11_1.h>
@@ -86,12 +94,11 @@ float checkerboard_color_1[3];
 float checkerboard_color_2[3];
 float Checkerboard_size;
 int RGBAflags[4];
-wchar_t *global_temp_path;
+// Only the message and main fibers touch this slot. A new request replaces
+// the pending one, never the path owned by a running worker.
+static std::wstring pending_drop_path;
 
 HWND hwnd;
 HGLRC hRC;
-HDC hdc;
 
 char *APPDATA_FOLDER;
-wchar_t EXE_FOLDER[256];
-wchar_t CURRENT_FOLDER[256];

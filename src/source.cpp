@@ -29,7 +29,7 @@ void d3d11_get_last_error(bool message = false) {
 		if (message)
 		{
 			char errorMessage[256];
-			sprintf(errorMessage, "Error: [%d] %s", errorCode,  errorString);
+			snprintf(errorMessage, sizeof(errorMessage), "Error: [%d] %s", errorCode, errorString);
 			MessageBoxA(NULL, errorMessage, "Error", MB_OK | MB_ICONERROR);
 		}
 		else printf("Error: [%d] %s\n", errorCode, errorString);
@@ -70,8 +70,8 @@ static ID3DBlob *compile_shader_memory(
 	const char *entry_point,
 	const char *target) {
 
-	ID3DBlob* blob;
-	ID3DBlob* errors;
+    ID3DBlob *blob = nullptr;
+    ID3DBlob *errors = nullptr;
 
 	HRESULT result = D3DCompile(
 		shader_code, shader_code_size,
@@ -90,11 +90,13 @@ static ID3DBlob *compile_shader_memory(
 		error_count = int(errors->GetBufferSize());
 		printf("%*s\n", error_count, (char *)errors->GetBufferPointer());
 		fflush(stdout);
+        errors->Release();
 	}
 
-	if (FAILED(result)) {
-		blob = nullptr;
-	}
+    if (FAILED(result)) {
+        win32_get_error(result, true);
+        exit(EXIT_FAILURE);
+    }
 	return blob;
 }
 
@@ -139,12 +141,14 @@ static Shader_Program create_shader_program(
 
 	shader.constants_buffer_size = constants_size;
 
-	return shader;
+	vs_blob->Release();
+    ps_blob->Release();
+    return shader;
 }
 
 static void upload_constants(Shader_Program* program, void* data) {
 	D3D11_MAPPED_SUBRESOURCE mapped;
-	G->graphics.device_ctx->Map(program->constants_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+	if (FAILED(G->graphics.device_ctx->Map(program->constants_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
 	assert(program->constants_buffer_size > 0);
 	memcpy(mapped.pData, data, program->constants_buffer_size);
 	G->graphics.device_ctx->Unmap(program->constants_buffer, 0);
@@ -154,6 +158,7 @@ static void upload_texture(Texture* texture, void* data, u32 w, u32 h) {
 	D3D11_MAPPED_SUBRESOURCE mapped;
 	ZeroMemory(&mapped, sizeof(D3D11_MAPPED_SUBRESOURCE));
 	HRESULT hr = G->graphics.device_ctx->Map(texture->d3d_texture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(hr)) return;
 
 	BYTE* dest = static_cast<BYTE*>(mapped.pData);
 	BYTE* src = (BYTE*)data;
@@ -169,7 +174,7 @@ static void upload_texture(Texture* texture, void* data, u32 w, u32 h) {
 	G->graphics.device_ctx->Unmap(texture->d3d_texture, 0);
 }
 
-static void set_framebuffer_size(Graphics *ctx, iv2 size, bool set_dpi) {
+static void set_framebuffer_size(Graphics *ctx, iv2 size) {
 	if (ctx == nullptr) 				return;
 	if (ctx->viewport_size == size) 	return;
 	if (ctx->frame_buffer == nullptr) 	return;
@@ -177,36 +182,39 @@ static void set_framebuffer_size(Graphics *ctx, iv2 size, bool set_dpi) {
 
 	// resize swapchain
 
-	float dpi_scale_factor = 1;
-	if (set_dpi) {
-		UINT dpi = GetDpiForWindow(hwnd);
-		dpi_scale_factor = dpi / 96.0f;
-	}
+    // The client rectangle already gives the dimensions of the render target.
+    D3D11_TEXTURE2D_DESC depth = {};
+    ctx->depth_buffer->GetDesc(&depth);
+    depth.Width = size.x;
+    depth.Height = size.y;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> new_depth;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> new_view;
+    if (FAILED(ctx->device->CreateTexture2D(&depth, nullptr, &new_depth)) ||
+        FAILED(ctx->device->CreateDepthStencilView(new_depth.Get(), nullptr, &new_view))) return;
 
-	ctx->frame_buffer_view->Release();
-	ctx->frame_buffer->Release();
-	ctx->swap_chain->ResizeBuffers(0, size.x / dpi_scale_factor, size.y / dpi_scale_factor, DXGI_FORMAT_UNKNOWN, 0);
-	ctx->swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&ctx->frame_buffer);
-	ctx->device->CreateRenderTargetView(ctx->frame_buffer, nullptr, &ctx->frame_buffer_view);
-
-	//resize depthbuffer
-	D3D11_TEXTURE2D_DESC depth_buffer_desc;
-	ctx->depth_buffer->GetDesc(&depth_buffer_desc);
-
-	ctx->depth_buffer_view->Release();
-	ctx->depth_buffer->Release();
-
-	depth_buffer_desc.Width = size.x;
-	depth_buffer_desc.Height = size.y;
-
-	ctx->device->CreateTexture2D(&depth_buffer_desc, nullptr, &ctx->depth_buffer);
-	ctx->device->CreateDepthStencilView(ctx->depth_buffer, nullptr, &ctx->depth_buffer_view);
+    ctx->device_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    ctx->frame_buffer_view->Release();
+    ctx->frame_buffer_view = nullptr;
+    ctx->frame_buffer->Release();
+    ctx->frame_buffer = nullptr;
+    HRESULT resized = ctx->swap_chain->ResizeBuffers(0, size.x, size.y, DXGI_FORMAT_UNKNOWN, 0);
+    // Even after a failed resize the previous back buffer must be reacquired.
+    if (FAILED(ctx->swap_chain->GetBuffer(0, IID_PPV_ARGS(&ctx->frame_buffer))) ||
+        FAILED(ctx->device->CreateRenderTargetView(ctx->frame_buffer, nullptr, &ctx->frame_buffer_view))) {
+        post_quit();
+        return;
+    }
+    if (FAILED(resized)) return;
+    ctx->depth_buffer_view->Release();
+    ctx->depth_buffer->Release();
+    ctx->depth_buffer = new_depth.Detach();
+    ctx->depth_buffer_view = new_view.Detach();
 
 	ctx->viewport_size = size;
 }
 
 
-static void init_d3d11(HWND window_handle, int ww, int wh) {
+static void init_d3d11(HWND window_handle, int ww, int wh, D3D_DRIVER_TYPE driver = D3D_DRIVER_TYPE_HARDWARE) {
 
 	Graphics *ctx = &G->graphics;
 
@@ -221,28 +229,37 @@ static void init_d3d11(HWND window_handle, int ww, int wh) {
 		D3D_FEATURE_LEVEL_10_1,
 		D3D_FEATURE_LEVEL_10_0,
 	};
-	ID3D11Device* base_device;
-	ID3D11DeviceContext* base_device_ctx;
+	Microsoft::WRL::ComPtr<ID3D11Device> base_device;
+	Microsoft::WRL::ComPtr<ID3D11DeviceContext> base_device_ctx;
 	UINT createDeviceFlags = 0;
 #if DEBUG_MODE
 	createDeviceFlags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
 
-	D3D11CreateDevice(
-		nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, createDeviceFlags,
+	HRESULT device_hr = D3D11CreateDevice(
+		nullptr, driver, nullptr, createDeviceFlags,
 		feature_levels, array_size(feature_levels),
 		D3D11_SDK_VERSION, &base_device,
 		nullptr, &base_device_ctx
 	);
 
-	base_device->QueryInterface(__uuidof(ID3D11Device1), (void**)&ctx->device);
+	if (FAILED(device_hr) && createDeviceFlags) {
+        device_hr = D3D11CreateDevice(nullptr, driver, nullptr, 0,
+            feature_levels, array_size(feature_levels), D3D11_SDK_VERSION,
+            &base_device, nullptr, &base_device_ctx);
+    }
+    if (FAILED(device_hr)) {
+        win32_get_error(device_hr, true);
+        exit(EXIT_FAILURE);
+    }
+    base_device->QueryInterface(__uuidof(ID3D11Device1), (void**)&ctx->device);
 	base_device_ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&ctx->device_ctx);
 
-	IDXGIDevice1* dxgi_device;
+	Microsoft::WRL::ComPtr<IDXGIDevice1> dxgi_device;
 	(ctx->device)->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgi_device);
-	IDXGIAdapter* dxgi_adapter;
+	Microsoft::WRL::ComPtr<IDXGIAdapter> dxgi_adapter;
 	dxgi_device->GetAdapter(&dxgi_adapter);
-	IDXGIFactory2* dxgi_factory;
+	Microsoft::WRL::ComPtr<IDXGIFactory2> dxgi_factory;
 	dxgi_adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&dxgi_factory);
 
 	DXGI_SWAP_CHAIN_DESC1 swap_chain_desc = { 0 };
@@ -304,6 +321,7 @@ static void init_d3d11(HWND window_handle, int ww, int wh) {
 
         ID3DBlob *cs_blob = compile_shader_memory(shader_text_paint, strlen(shader_text_paint), "cs_paint", "cs_5_0");
         ctx->device->CreateComputeShader(cs_blob->GetBufferPointer(), cs_blob->GetBufferSize(), nullptr, &ctx->paint_cs_shader);
+        cs_blob->Release();
 
         ctx->paint_constants_buffer = create_constants_buffer(ctx, sizeof(Shader_Constants_Paint));
     }
@@ -361,7 +379,7 @@ static void init_d3d11(HWND window_handle, int ww, int wh) {
 	sampler_desc.Filter = 			D3D11_FILTER_MIN_MAG_MIP_POINT;
 	err(ctx->device->CreateSamplerState(&sampler_desc, &ctx->sampler_nearest));
 
-	set_framebuffer_size(ctx, iv2(ww, wh));
+    ctx->viewport_size = iv2(ww, wh);
 
 	G->graphics.MAX_GPU = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 
@@ -427,10 +445,14 @@ static Texture create_texture(u8 *data, int w, int h, bool dynamic) {
 	srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 	srv_desc.Texture2D.MipLevels = UINT_MAX;
 
-	Texture result;
-	result.size = v2(w, h);
-	err(d3d_ctx->device->CreateTexture2D(&texture_desc, 0, &result.d3d_texture));
-	err(d3d_ctx->device->CreateShaderResourceView(result.d3d_texture, &srv_desc, &result.srv));
+    Texture result = {};
+    result.size = v2(w, h);
+    if (FAILED(d3d_ctx->device->CreateTexture2D(&texture_desc, nullptr, &result.d3d_texture)))
+        return {};
+    if (FAILED(d3d_ctx->device->CreateShaderResourceView(result.d3d_texture, &srv_desc, &result.srv))) {
+        result.d3d_texture->Release();
+        return {};
+    }
 
 
 	if (!dynamic && data) {
@@ -488,10 +510,8 @@ static void init_logo_image() {
 static void save_settings() {
     char buffer[0x400];
     snprintf(buffer, sizeof(buffer), "%s\\config.json", APPDATA_FOLDER);
-    FILE *F = fopen(buffer, "w");
     cJSON *config_file = cJSON_CreateObject();
-
-    if (F) {
+    if (config_file) {
 	cJSON *j_checkboard_color_1 = cJSON_CreateArray();
 	cJSON_AddItemToArray(j_checkboard_color_1, cJSON_CreateNumber(checkerboard_color_1[0]));
 	cJSON_AddItemToArray(j_checkboard_color_1, cJSON_CreateNumber(checkerboard_color_1[1]));
@@ -534,44 +554,43 @@ static void save_settings() {
     cJSON_AddItemToObject(config_file, "settings_copy_color_enclose_type", cJSON_CreateNumber(G->settings_copy_color_enclose_type));
     cJSON_AddItemToObject(config_file, "settings_copy_color_include_alpha", cJSON_CreateBool(G->settings_copy_color_include_alpha));
     cJSON_AddItemToObject(config_file, "settings_copy_color_normalize_rgb", cJSON_CreateBool(G->settings_copy_color_normalize_rgb));
-    fprintf(F, cJSON_Print(config_file));
-	fclose(F);
+        char *json = cJSON_Print(config_file);
+        if (json) {
+            FILE *file = fopen(buffer, "wb");
+            if (file) {
+                fputs(json, file);
+                fclose(file);
+            }
+            cJSON_free(json);
+        }
+        cJSON_Delete(config_file);
     }
 }
 
 static void load_settings() {
     char buffer[0x400];
     snprintf(buffer, sizeof(buffer), "%s\\config.json", APPDATA_FOLDER);
-    FILE *F = fopen(buffer, "r");
-    if (F) {
-		fseek(F, 0, SEEK_END);
-		size_t size = ftell(F);
-		fseek(F, 0, SEEK_SET);
-		char *data = (char *)malloc(size);
-		fread(data, 1, size, F);
-		fclose(F);
-		cJSON *config_file = cJSON_ParseWithLength(data, size);
-		cJSON *item = 0;
-
-		cJSON *j_checkboard_color_1 = cJSON_GetObjectItemCaseSensitive(config_file, "checkerboard_color_1");
-		if (j_checkboard_color_1) {
-			checkerboard_color_1[0] = cJSON_GetArrayItem(j_checkboard_color_1, 0)->valuedouble;
-			checkerboard_color_1[1] = cJSON_GetArrayItem(j_checkboard_color_1, 1)->valuedouble;
-			checkerboard_color_1[2] = cJSON_GetArrayItem(j_checkboard_color_1, 2)->valuedouble;
-		}
-		cJSON *j_checkboard_color_2 = cJSON_GetObjectItemCaseSensitive(config_file, "checkerboard_color_2");
-		if (j_checkboard_color_2) {
-			checkerboard_color_2[0] = cJSON_GetArrayItem(j_checkboard_color_2, 0)->valuedouble;
-			checkerboard_color_2[1] = cJSON_GetArrayItem(j_checkboard_color_2, 1)->valuedouble;
-			checkerboard_color_2[2] = cJSON_GetArrayItem(j_checkboard_color_2, 2)->valuedouble;
-		}
-		cJSON *j_bg_color = cJSON_GetObjectItemCaseSensitive(config_file, "bg_color");
-		if (j_bg_color) {
-			bg_color[0] = cJSON_GetArrayItem(j_bg_color, 0)->valuedouble;
-			bg_color[1] = cJSON_GetArrayItem(j_bg_color, 1)->valuedouble;
-			bg_color[2] = cJSON_GetArrayItem(j_bg_color, 2)->valuedouble;
-			bg_color[3] = cJSON_GetArrayItem(j_bg_color, 3)->valuedouble;
-		}
+    std::unique_ptr<FILE, decltype(&fclose)> file(fopen(buffer, "rb"), fclose);
+    if (file) {
+        if (fseek(file.get(), 0, SEEK_END)) return;
+        long size = ftell(file.get());
+        if (size <= 0 || size > 1024 * 1024 || fseek(file.get(), 0, SEEK_SET)) return;
+        std::vector<char> data(size);
+        if (fread(data.data(), 1, size, file.get()) != (size_t)size) return;
+        cJSON *config_file = cJSON_ParseWithLength(data.data(), size);
+        if (!config_file) return;
+        cJSON *item = nullptr;
+        auto read_color = [&](const char *key, float *values, int count) {
+            cJSON *arr = cJSON_GetObjectItemCaseSensitive(config_file, key);
+            if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) != count) return;
+            for (int i = 0; i < count; ++i)
+                if (!cJSON_IsNumber(cJSON_GetArrayItem(arr, i))) return;
+            for (int i = 0; i < count; ++i)
+                values[i] = (float)cJSON_GetArrayItem(arr, i)->valuedouble;
+        };
+        read_color("checkerboard_color_1", checkerboard_color_1, 3);
+        read_color("checkerboard_color_2", checkerboard_color_2, 3);
+        read_color("bg_color", bg_color, 4);
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_resetpos"); 					if (item) G->settings_resetpos = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_resetzoom"); 				if (item) G->settings_resetzoom = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_autoplayGIFs"); 				if (item) G->settings_autoplayGIFs = item->valueint;
@@ -597,8 +616,17 @@ static void load_settings() {
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_copy_color_enclose_type"); 	if (item) G->settings_copy_color_enclose_type = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_copy_color_include_alpha"); 	if (item) G->settings_copy_color_include_alpha = item->valueint;
 		item = cJSON_GetObjectItemCaseSensitive(config_file, "settings_copy_color_normalize_rgb"); 	if (item) G->settings_copy_color_normalize_rgb = item->valueint;
-        fclose(F);
-		free(data);
+        // Combo widgets index their label arrays directly.
+        auto validate = [](int& index, int count) {
+            if (index < 0 || index >= count) index = 0;
+        };
+        validate(G->settings_selected_theme, UI_Theme_Count);
+        validate(G->settings_resetpos, 3);
+        validate(G->settings_resetzoom, 5);
+        validate(G->settings_newfilezoom, 2);
+        validate(G->settings_copy_color_format, 3);
+        validate(G->settings_copy_color_enclose_type, 4);
+        cJSON_Delete(config_file);
     }
 }
 
@@ -622,8 +650,8 @@ static void center_window() {
 
 bool get_font_file_from_system(char* output, int output_size, char* font) {
     HKEY hkey;
-    CHAR value[2048];
-    DWORD value_length = sizeof(value);
+    CHAR value[2048] = {};
+    DWORD value_length = sizeof(value) - 1;
     const CHAR* sub_key = "Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
     CHAR fonts_dir[MAX_PATH];
     bool result = false;
@@ -682,24 +710,10 @@ static void init_all() {
     RECT rc  { 0, 0,  WW, WH };
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, 0);
     hwnd = CreateWindowEx(WS_EX_APPWINDOW, L"CactusViewer", L"CactusViewer", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, hInstance, nullptr);
-    hdc = GetDC(hwnd);
     center_window();
-    PIXELFORMATDESCRIPTOR pfd;
-    ZeroMemory(&pfd, sizeof(PIXELFORMATDESCRIPTOR));
-    pfd.nSize = sizeof(PIXELFORMATDESCRIPTOR);
-    pfd.nVersion = 1;
-    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-    pfd.iPixelType = PFD_TYPE_RGBA;
-    pfd.cColorBits = 32;
-    pfd.cDepthBits = 24;
-    pfd.cStencilBits = 8;
 
 	SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
 
-	DLOG_INIT("Starting GDI+");
-	Gdiplus::GdiplusStartupInput gdipsi;
-	ULONG_PTR gdipt;
-	Gdiplus::GdiplusStartup(&gdipt, &gdipsi, NULL);
 
 	DLOG_INIT("Initializing D3D11");
 	init_d3d11(hwnd, WW, WH);
@@ -774,10 +788,6 @@ static void init_all() {
     G->graphics.main_image.texture.d3d_texture = 0;
 
     DLOG_INIT("Initializing critical sections");
-    InitializeCriticalSection(&G->mutex);
-    InitializeCriticalSection(&G->sort_mutex);
-    InitializeCriticalSection(&G->thumbs_mutex);
-    InitializeCriticalSection(&G->id_mutex);
     InitializeCriticalSection(&G->thumb_upload_mutex);
 
 	DLOG_INIT("Initializing UI context");
@@ -808,6 +818,10 @@ static void init_all() {
     DLOG_INIT("Using font: %s", system_font);
 	G->ui_font = UI_load_font_file(G->ui, system_font,
 								   ascii_start, ascii_end, sizes, array_size(sizes));
+    if (!G->ui_font) {
+        MessageBoxW(hwnd, L"Cannot load the system UI font.", L"CactusViewer", MB_ICONERROR);
+        exit(EXIT_FAILURE);
+    }
 
     //	G->shapes_texture_id = UI_create_texture(G->ui,
     //	                                         (u8*)UI_asset_shape_arrow,
@@ -815,35 +829,18 @@ static void init_all() {
     //	                                         UI_ASSET_SHAPE_ARROW_HEIGHT);
 
 
-    // CreateThread(NULL, 0, FontLoadThread, NULL, 0, NULL);
-
-	G->force_loop_frames = 2;
-	DLOG_INIT("Creating loader_event");
-	G->loader_event = CreateEvent(
-		NULL,               // default security attributes
-		TRUE,               // manual-reset event; false = auto-reset
-		FALSE,              // initial state is nonsignaled
-		TEXT("loader event")
-	);
-	DLOG_INIT("Creating folder_scan_event");
-	G->folder_scan_event = CreateEvent(
-		NULL,               // default security attributes
-		TRUE,               // manual-reset event; false = auto-reset
-		FALSE,              // initial state is nonsignaled
-		TEXT("folder scan event")
-	);
+    G->force_loop_frames = 2;
+    G->thumb_ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
 	DLOG_INIT("Setting to no file state");
 	set_to_no_file(); // Initialize with logo dimensions
     DLOG_INIT("init_all END");
 }
 
-static void push_alert(char *string, Alert_Type type = Alert_Error) {
-    int l = strlen(string) + 1;
-    memcpy(G->alert.string, string, min(l, 256));
+static void push_alert(const char *string, Alert_Type type = Alert_Error) {
+    snprintf(G->alert.string, sizeof(G->alert.string), "%s", string);
     G->alert.timer = 1;
-	G->alert.type = type;
-	G->force_loop_frames += 310;
+    G->alert.type = type;
 
     // Always log alerts to debug file
     if (type == Alert_Error) {
@@ -856,41 +853,17 @@ static void push_alert(char *string, Alert_Type type = Alert_Error) {
 	printf("%s\n",string);
 #endif
 };
-struct Loader_Thread_Inputs {
-    wchar_t *path;
-    u32 id;
-	File_Data* file_data;
-    bool dropped;
-	bool heap_allocated;  // If true, this struct was allocated on heap and should be freed by the thread
-};
 
-// Helper to create heap-allocated loader inputs (thread will free it)
-static Loader_Thread_Inputs* create_loader_inputs(wchar_t *path, u32 id, File_Data* file_data, bool dropped) {
-	Loader_Thread_Inputs *inputs = (Loader_Thread_Inputs*)malloc(sizeof(Loader_Thread_Inputs));
-	inputs->path = path;
-	inputs->id = id;
-	inputs->file_data = file_data;
-	inputs->dropped = dropped;
-	inputs->heap_allocated = true;
-	return inputs;
-}
-
-static void reset_to_no_folder() {
-    if (G->loading_dropped_file)
-        G->loading_dropped_file = false;
-    G->files.reset_count();
-}
 
 void calculate_histogram(unsigned char* data, u64 size) {
 	G->graphics.main_image.has_histo = false;
-	if (!G->settings_calculate_histograms) return;
-	assert(size % 4 == 0);
+    if (!G->settings_calculate_histograms || !data || !size || size % 4) return;
 	memset(G->histo_r, 0, 256 * sizeof(u64));
 	memset(G->histo_g, 0, 256 * sizeof(u64));
 	memset(G->histo_b, 0, 256 * sizeof(u64));
 	memset(G->histo_t, 0, 256 * sizeof(u64));
 	G->histo_max = 0;
-	for (int i = 0; i < size; i+=4) {
+    for (u64 i = 0; i < size; i += 4) {
 		G->histo_r[data[i + 0]]++; G->histo_t[data[i + 0]]++;
 		G->histo_g[data[i + 1]]++; G->histo_t[data[i + 1]]++;
 		G->histo_b[data[i + 2]]++; G->histo_t[data[i + 2]]++;
@@ -902,502 +875,7 @@ void calculate_histogram(unsigned char* data, u64 size) {
 	G->graphics.main_image.has_histo = true;
 }
 
-static int load_image_pre(wchar_t *path, u32 id, bool dropped) {
-    DLOG_LOADER("load_image_pre START - id=%u, dropped=%d", id, dropped);
-    debug_log_wstr("LOADER", "Path", path);
-
-    int w, h, n;
-    int result = 0;
-    G->files[id].loading = true;
-    DLOG_LOADER("Set files[%u].loading = true", id);
-
-    int size = stbi_convert_wchar_to_utf8(0, 0, path);
-	char *filename_utf8 = (char *)malloc(size);
-	stbi_convert_wchar_to_utf8(filename_utf8, size, path);
-    DLOG_LOADER("Calling stbi_load for: %s", filename_utf8);
-    unsigned char *data = stbi_load(filename_utf8, &w, &h, &n, 4);
-    DLOG_LOADER("stbi_load returned data=%p, w=%d, h=%d, n=%d", data, w, h, n);
-    G->files[id].loading = false;
-    if (data == nullptr) {
-        DLOG_ERROR("stbi_load FAILED for id=%u", id);
-        push_alert("Loading the file failed");
-        G->files[G->current_file_index].failed = true;
-        G->loaded = true;
-
-        //if (dropped)
-        //    reset_to_no_folder();
-        set_to_no_file();
-    } else {
-        if (G->graphics.MAX_GPU < w || G->graphics.MAX_GPU < h) {
-            DLOG_ERROR("Image too large: %dx%d, MAX_GPU=%d", w, h, G->graphics.MAX_GPU);
-            push_alert("Image is too large.");
-        }
-        else {
-            DLOG_MUTEX("Entering G->mutex for load_image_pre");
-            EnterCriticalSection(&G->mutex);
-            DLOG_LOADER("id=%u, current_file_index=%u, match=%d", id, G->current_file_index, id == G->current_file_index);
-            if (id == G->current_file_index) {
-                G->graphics.main_image.w = w;
-                G->graphics.main_image.h = h;
-                G->graphics.main_image.n = n;
-				if (G->graphics.main_image.data) {
-                    DLOG_LOADER("Freeing old main_image.data");
-					wfree(G->graphics.main_image.data);
-					G->graphics.main_image.data = 0;
-				}
-                G->graphics.main_image.data = data;
-                DLOG_SIGNAL("Sending init_step_2 signal");
-                send_signal(G->signals.init_step_2);
-            }
-            else {
-                DLOG_LOADER("id mismatch, freeing data (stale load)");
-                free(data);
-            }
-            LeaveCriticalSection(&G->mutex);
-            DLOG_MUTEX("Left G->mutex for load_image_pre");
-            result = 1;
-        }
-    }
-    DLOG_LOADER("load_image_pre END - result=%d", result);
-    return result;
-}
-
-static int load_image_wic_pre(wchar_t *path, u32 id, bool dropped, File_Data* file_data) {
-    DLOG_WIC("load_image_wic_pre START - id=%u, dropped=%d", id, dropped);
-    debug_log_wstr("WIC", "Path", path);
-
-    u32 w, h;
-    int result = 0;
-    G->files[id].loading = true;
-    DLOG_WIC("Set files[%u].loading = true", id);
-
-	IWICBitmapDecoder* decoder = NULL;
-	IWICBitmapFrameDecode* frame = NULL;
-	IWICFormatConverter* converter = NULL;
-
-	// Initialize the COM library
-    DLOG_WIC("Calling CoInitialize");
-	CoInitialize(NULL);
-
-	// Create WIC factory
-    DLOG_WIC("Creating WIC factory");
-	err(CoCreateInstance(CLSID_WICImagingFactory,
-	                     NULL,
-	                     CLSCTX_INPROC_SERVER,
-	                     IID_IWICImagingFactory,
-	                     (LPVOID*) & G->wic_factory));
-
-	unsigned char *data = 0;
-    DLOG_WIC("Creating decoder from filename");
-	HRESULT hr = G->wic_factory->CreateDecoderFromFilename(path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
-    DLOG_WIC("CreateDecoderFromFilename hr=0x%08X", hr);
-	if(SUCCEEDED(hr)) { hr = decoder->GetFrame(0, &frame); DLOG_WIC("GetFrame hr=0x%08X", hr); }
-	if(SUCCEEDED(hr)) { hr = G->wic_factory->CreateFormatConverter(&converter); DLOG_WIC("CreateFormatConverter hr=0x%08X", hr); }
-	if(SUCCEEDED(hr)) { hr = converter->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom); DLOG_WIC("Converter Initialize hr=0x%08X", hr); }
-	if (SUCCEEDED(hr)) {
-		converter->GetSize(&w, &h);
-        DLOG_WIC("Image size: %ux%u", w, h);
-		data = (unsigned char *)walloc(w * h * 4);
-        DLOG_WIC("Allocated buffer, calling CopyPixels");
-		converter->CopyPixels(NULL, w * 4, w * h * 4, data);
-        DLOG_WIC("CopyPixels completed");
-
-		// expensive, but requested:
-		if (G->settings_exif) {
-            DLOG_WIC("Reading EXIF data");
-			FILE* temp_file = _wfopen(path, L"rb");
-			if (temp_file) {
-				fseek(temp_file, 0, SEEK_END);
-				size_t file_size = ftell(temp_file);
-				fseek(temp_file, 0, SEEK_SET);
-				uint8_t* file_data = (uint8_t*) malloc(file_size);
-				fread(file_data, 1, file_size, temp_file);
-				fclose(temp_file);
-				int exif_result = G->graphics.main_image.exif_info.parseFrom(file_data, file_size);
-				free(file_data);
-				G->graphics.main_image.has_exif = exif_result == PARSE_EXIF_SUCCESS;
-                DLOG_WIC("EXIF parse result: %d, has_exif=%d", exif_result, G->graphics.main_image.has_exif);
-				if (G->graphics.main_image.has_exif) {
-                    DLOG_WIC("EXIF Orientation: %d", G->graphics.main_image.exif_info.Orientation);
-					switch (G->graphics.main_image.exif_info.Orientation) {
-						case 3:
-							G->graphics.main_image.orientation = 2; break;
-						case 6:
-							G->graphics.main_image.orientation = 3; break;
-						case 8:
-							G->graphics.main_image.orientation = 1; break;
-					}
-					send_signal(G->signals.update_orientation_step_2);
-				}
-			}
-		}
-	}
-	G->files[id].loading = false;
-    DLOG_WIC("Set files[%u].loading = false", id);
-	if (FAILED(hr) || data == 0) {
-        DLOG_ERROR("WIC loading FAILED: hr=0x%08X, data=%p", hr, data);
-		if (hr == WINCODEC_ERR_COMPONENTNOTFOUND) {
-			push_alert(UI_sprintf(&G->ui->strings, "Component not found: File type '%s' not supported.", UI_sprintf(&G->ui->strings, "%S", file_data->file.ext)));
-		} else if (hr == WINCODEC_ERR_COMPONENTINITIALIZEFAILURE) {
-			push_alert(UI_sprintf(&G->ui->strings, "Component initialization failed: Codec of '%s' is likely not installed.", UI_sprintf(&G->ui->strings, "%S", file_data->file.ext)));
-		} else {
-			LPVOID lpMsgBuf;
-			DWORD bufLen = FormatMessageA(
-				FORMAT_MESSAGE_ALLOCATE_BUFFER |
-				FORMAT_MESSAGE_FROM_SYSTEM |
-				FORMAT_MESSAGE_IGNORE_INSERTS,
-				NULL,
-				hr,
-				MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
-				(LPSTR) & lpMsgBuf,
-				0, NULL);
-            DLOG_ERROR("WIC error message: %s", (char*)lpMsgBuf);
-			push_alert((char*)lpMsgBuf);
-			LocalFree(lpMsgBuf);
-		}
-        G->files[G->current_file_index].failed = true;
-        G->loaded = true;
-
-        //if (dropped)
-            //reset_to_no_folder();
-        set_to_no_file();
-    } else {
-        if (G->graphics.MAX_GPU < w || G->graphics.MAX_GPU < h) {
-            DLOG_ERROR("Image too large: %ux%u, MAX_GPU=%d", w, h, G->graphics.MAX_GPU);
-            push_alert("Image is too large.");
-        } else {
-            DLOG_MUTEX("Entering G->mutex for load_image_wic_pre");
-            EnterCriticalSection(&G->mutex);
-            DLOG_WIC("id=%u, current_file_index=%u, match=%d", id, G->current_file_index, id == G->current_file_index);
-            if (id == G->current_file_index) {
-                G->graphics.main_image.w = w;
-                G->graphics.main_image.h = h;
-                G->graphics.main_image.n = 0;
-			//	if (G->graphics.main_image.data) {
-			//		wfree(G->graphics.main_image.data);
-			//		G->graphics.main_image.data = 0;
-			//	}
-				G->graphics.main_image.data = data;
-                DLOG_WIC("Calculating histogram");
-				calculate_histogram(data, w * h * 4);
-                DLOG_SIGNAL("Sending init_step_2 signal");
-                send_signal(G->signals.init_step_2);
-            } else {
-                DLOG_WIC("id mismatch, freeing data (stale load)");
-                wfree(data);
-            }
-            LeaveCriticalSection(&G->mutex);
-            DLOG_MUTEX("Left G->mutex for load_image_wic_pre");
-			result = 1;
-        }
-    }
-
-	cleanup:
-    DLOG_WIC("Cleanup: releasing WIC objects");
-
-	if (frame) frame->Release();
-	if (decoder) decoder->Release();
-	if (converter) converter->Release();
-	CoUninitialize();
-
-    DLOG_WIC("load_image_wic_pre END - result=%d", result);
-    return result;
-}
-
-static void unload_anim_image() {
-	G->anim_frames = 0;
-	free(G->anim_buffer);
-	G->anim_buffer = nullptr;
-	free(G->anim_frame_delays);
-	G->anim_frame_delays = nullptr;
-}
-
-static int load_webp_pre(wchar_t *path, u32 id, bool dropped, int* type) {
-    DLOG_WEBP("load_webp_pre START - id=%u, dropped=%d", id, dropped);
-    debug_log_wstr("WEBP", "Path", path);
-
-    int w, h;
-    int result = 0;
-    int size = stbi_convert_wchar_to_utf8(0, 0, path);
-	char *filename_utf8 = (char *)malloc(size);
-	stbi_convert_wchar_to_utf8(filename_utf8, size, path);
-	// Read the WebP file into memory.
-    DLOG_WEBP("Opening file: %s", filename_utf8);
-	FILE* file = _wfopen(path, L"rb");
-	if (!file) {
-        DLOG_ERROR("Failed to open WebP file");
-		perror("Failed to open file");
-		return result;
-	}
-	fseek(file, 0, SEEK_END);
-	size_t file_size = ftell(file);
-	fseek(file, 0, SEEK_SET);
-    DLOG_WEBP("File size: %zu bytes", file_size);
-	uint8_t* file_data = (uint8_t*)malloc(file_size);
-	fread(file_data, 1, file_size, file);
-	fclose(file);
-
-	WebPBitstreamFeatures features;
-	WebPGetFeatures(file_data, file_size, &features);
-    DLOG_WEBP("WebP features: has_animation=%d, width=%d, height=%d",
-              features.has_animation, features.width, features.height);
-
-	if (!features.has_animation) {
-        DLOG_WEBP("Loading static WebP");
-		G->files[id].loading = true;
-		unsigned char *data = WebPDecodeRGBA(file_data, file_size, &w, &h);
-        DLOG_WEBP("WebPDecodeRGBA returned data=%p, w=%d, h=%d", data, w, h);
-		G->files[id].loading = false;
-		if (data == nullptr) {
-            DLOG_ERROR("WebPDecodeRGBA FAILED");
-			push_alert("Loading the file failed");
-			G->files[G->current_file_index].failed = true;
-			G->loaded = true;
-
-			//if (dropped)
-				//reset_to_no_folder();
-			set_to_no_file();
-		} else {
-			if (G->graphics.MAX_GPU < w || G->graphics.MAX_GPU < h) {
-                DLOG_ERROR("WebP image too large: %dx%d", w, h);
-				push_alert("Image is too large.");
-			}
-			else {
-                DLOG_MUTEX("Entering G->mutex for load_webp_pre (static)");
-				EnterCriticalSection(&G->mutex);
-                DLOG_WEBP("id=%u, current_file_index=%u, match=%d", id, G->current_file_index, id == G->current_file_index);
-				if (id == G->current_file_index) {
-					G->graphics.main_image.w = w;
-					G->graphics.main_image.h = h;
-					G->graphics.main_image.n = 0;
-					//if (G->graphics.main_image.data) {
-					//	wfree(G->graphics.main_image.data);
-					//	G->graphics.main_image.data = 0;
-					//}
-					G->graphics.main_image.data = data;
-					calculate_histogram(data, w * h * 4);
-                    DLOG_SIGNAL("Sending init_step_2 signal");
-					send_signal(G->signals.init_step_2);
-				} else {
-                    DLOG_WEBP("id mismatch, freeing data (stale load)");
-					wfree(data);
-				}
-				LeaveCriticalSection(&G->mutex);
-                DLOG_MUTEX("Left G->mutex for load_webp_pre (static)");
-				result = 1;
-			}
-		}
-	} else {
-        DLOG_ANIM("Loading animated WebP");
-		unload_anim_image();
-		WebPData webp_data = { file_data, file_size };
-		Animated_Image webp_anim_image;
-		*type = TYPE_WEBP_ANIM;
-
-        DLOG_ANIM("Calling webp_anim_read_file");
-		if (webp_anim_read_file(&webp_data, &webp_anim_image)) {
-            DLOG_ANIM("Animated WebP loaded: %dx%d, %d frames",
-                      webp_anim_image.canvas_width, webp_anim_image.canvas_height, webp_anim_image.num_frames);
-            DLOG_MUTEX("Entering G->mutex for load_webp_pre (animated)");
-			EnterCriticalSection(&G->mutex);
-			G->graphics.main_image.w = webp_anim_image.canvas_width;
-			G->graphics.main_image.h = webp_anim_image.canvas_height;
-			G->anim_frames = webp_anim_image.num_frames;
-			G->anim_frame_delays = webp_anim_image.durations;
-			G->anim_buffer = (unsigned char *)webp_anim_image.raw_mem;
-
-			G->anim_index = 0;
-			G->anim_play = G->settings_autoplayGIFs;
-
-			if (id != G->current_file_index) {
-                DLOG_ANIM("id mismatch, unloading animated image");
-				unload_anim_image();
-			} else {
-                DLOG_SIGNAL("Sending init_step_2 signal");
-				send_signal(G->signals.init_step_2);
-			}
-			LeaveCriticalSection(&G->mutex);
-			DLOG_MUTEX("Left G->mutex for load_webp_pre (animated)");
-			result = 1;
-		} else {
-            DLOG_ERROR("webp_anim_read_file FAILED");
-			push_alert("Loading animated WebP file failed");
-			G->files[G->current_file_index].failed = true;
-			G->loaded = true;
-			//if (dropped)
-				//reset_to_no_folder();
-			set_to_no_file();
-		}
-
-	}
-	free(file_data);
-	free(filename_utf8);
-    DLOG_WEBP("load_webp_pre END - result=%d", result);
-    return result;
-}
-
-static int load_ppm_pre(wchar_t *path, u32 id, bool dropped, int* type) {
-    DLOG_LOADER("load_ppm_pre START - id=%u, dropped=%d", id, dropped);
-    debug_log_wstr("LOADER", "Path", path);
-
-	int result = 0;
-	unsigned int width = 0;
-	unsigned int height = 0;
-	unsigned int depth = 0;
-	unsigned char* data = NULL;
-	char header[4] = { 0 };
-	uint8_t block[63]; // @hkva: greatest multiple of 3 in a cache line
-	size_t block_read = 0;
-	size_t cur_write = 0;
-	FILE* f = NULL;
-	G->files[id].loading = true;
-    DLOG_LOADER("Set files[%u].loading = true", id);
-	if (!(f = _wfopen(path, L"rb"))) {
-        DLOG_ERROR("Failed to open PPM file");
-		goto cleanup;
-	}
-	if (!fgets(header, sizeof(header), f) || strncmp(header, "P6\n", 3)) {
-        DLOG_ERROR("Invalid PPM header: %s", header);
-		goto cleanup;
-	}
-	// Skip header comments
-	while (fgetc(f) == '#') {
-		fscanf(f, "%*[^\n]");
-	}
-	fseek(f, -1, SEEK_CUR);
-	if (fscanf(f, "%u %u\n", &width, &height) < 2) {
-        DLOG_ERROR("Failed to read PPM dimensions");
-		goto cleanup;
-	}
-    DLOG_LOADER("PPM dimensions: %ux%u", width, height);
-	if (fscanf(f, "%u", &depth) < 1 || depth != 255) {
-        DLOG_ERROR("Invalid PPM depth: %u", depth);
-		goto cleanup;
-	}
-	fseek(f, 1, SEEK_CUR);
-	data = (unsigned char*)walloc(width * height * 4);
-	for (size_t i = 0; i < width * height * 4; ++i) {
-		data[i] = 0xFF;
-	}
-    DLOG_LOADER("Converting RGB to RGBA");
-	// RRGGBB -> RRGGBBAA
-	while ((block_read = fread(block, 1, sizeof(block), f)) > 0) {
-		if (block_read % 3 != 0 || cur_write + (block_read / 3 * 4) > width * height * 4) {
-            DLOG_ERROR("PPM data read error");
-			goto cleanup;
-		}
-		for (size_t i = 0; i < block_read / 3; ++i) {
-			data[cur_write++] = block[i*3+0];
-			data[cur_write++] = block[i*3+1];
-			data[cur_write++] = block[i*3+2];
-			data[cur_write++] = 0xFF;
-		}
-	}
-	G->files[id].loading = false;
-    DLOG_LOADER("Set files[%u].loading = false", id);
-	if (width > G->graphics.MAX_GPU || height > G->graphics.MAX_GPU) {
-        DLOG_ERROR("PPM image too large: %ux%u", width, height);
-		push_alert("Image is too large.");
-		goto cleanup;
-	}
-    DLOG_MUTEX("Entering G->mutex for load_ppm_pre");
-	EnterCriticalSection(&G->mutex);
-    DLOG_LOADER("id=%u, current_file_index=%u, match=%d", id, G->current_file_index, id == G->current_file_index);
-	if (id == G->current_file_index) {
-		G->graphics.main_image.w = width;
-		G->graphics.main_image.h = height;
-		G->graphics.main_image.n = 4;
-		// @hkva: freeing here causes corrupted image data to be displayed
-		// same with load_webp_pre()
-#if 0
-		if (G->graphics.main_image.data) {
-			wfree(G->graphics.main_image.data);
-			G->graphics.main_image.data = 0;
-		}
-#endif
-		G->graphics.main_image.data = data;
-        DLOG_SIGNAL("Sending init_step_2 signal");
-		send_signal(G->signals.init_step_2);
-	} else {
-        DLOG_LOADER("id mismatch, freeing data (stale load)");
-		wfree(data);
-	}
-	LeaveCriticalSection(&G->mutex);
-    DLOG_MUTEX("Left G->mutex for load_ppm_pre");
-	result = 1;
-    cleanup:
-	// if (data) free(data);
-	if (f) fclose(f);
-    DLOG_LOADER("load_ppm_pre END - result=%d", result);
-	return result;
-}
-
-void save_PPM() {
-    const int dimx = 800, dimy = 800;
-    int i, j;
-    FILE *fp = fopen("save.ppm", "wb"); /* b - binary mode */
-    (void)fprintf(fp, "P6\n%d %d\n255\n", G->graphics.main_image.w, G->graphics.main_image.h);
-    for (i = 0; i < G->graphics.main_image.w * G->graphics.main_image.h * 4; i += 4) {
-        static unsigned char color[3];
-        color[0] = G->graphics.main_image.data[i + 0]; /* red */
-        color[1] = G->graphics.main_image.data[i + 1]; /* green */
-        color[2] = G->graphics.main_image.data[i + 2]; /* blue */
-        (void)fwrite(color, 1, 3, fp);
-    }
-    (void)fclose(fp);
-}
-
-static int load_GIF_pre(wchar_t *File, u32 id, bool dropped) {
-    DLOG_GIF("load_GIF_pre START - id=%u, dropped=%d", id, dropped);
-    debug_log_wstr("GIF", "Path", File);
-
-    int w, h;
-    int frames;
-    int *delays;
-    int result = 0;
-
-    DLOG_GIF("Unloading previous animation");
-    unload_anim_image();
-
-    G->files[id].loading = true;
-    DLOG_GIF("Set files[%u].loading = true", id);
-    DLOG_GIF("Calling stbi_xload_file");
-    unsigned char *data = stbi_xload_file(File, &w, &h, &frames, &delays);
-    DLOG_GIF("stbi_xload_file returned data=%p, w=%d, h=%d, frames=%d", data, w, h, frames);
-    G->files[id].loading = false;
-
-    if (data != nullptr) {
-        DLOG_GIF("GIF loaded successfully: %dx%d, %d frames", w, h, frames);
-        G->graphics.main_image.w = w;
-        G->graphics.main_image.h = h;
-        G->anim_frames = frames;
-        G->anim_frame_delays = delays;
-        G->anim_buffer = data;
-
-        G->anim_index = 0;
-        G->anim_play = G->settings_autoplayGIFs;
-
-        DLOG_GIF("id=%u, current_file_index=%u, match=%d", id, G->current_file_index, id == G->current_file_index);
-        if (id != G->current_file_index) {
-            DLOG_GIF("id mismatch, unloading animation");
-            unload_anim_image();
-        } else {
-            DLOG_SIGNAL("Sending init_step_2 signal");
-            send_signal(G->signals.init_step_2);
-        }
-        result = 1;
-    } else {
-        DLOG_ERROR("stbi_xload_file FAILED for GIF");
-        push_alert("Loading GIF file failed");
-        G->files[G->current_file_index].failed = true;
-        G->loaded = true;
-        //if (dropped)
-            //reset_to_no_folder();
-        set_to_no_file();
-    }
-    DLOG_GIF("load_GIF_pre END - result=%d", result);
-    return result;
-}
+#include "image_loader.cpp"
 
 struct Reduced_Frac {
     int n1, n2;
@@ -1454,7 +932,7 @@ static void apply_scale(float true_scale)
 }
 
 static void refresh_display() {
-	if (is_fullscreen(hwnd) || G->settings_dont_resize) return;
+    if (G->settings_dont_resize || is_fullscreen(hwnd)) return;
     v2 display_size = v2(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
     float aspect = (float)G->graphics.main_image.w / G->graphics.main_image.h;
     // printf("%i %i", Display.w, Display.h);
@@ -1472,6 +950,7 @@ static void refresh_display() {
 
 static void fit_image_in()
 {
+    if (G->current_file_index >= G->files.Count) return;
 	G->position = v2(0, 0);
 	f32 scale_w = (float)WW / G->graphics.main_image.w;
 	f32 scale_h = (float)WH / G->graphics.main_image.h;
@@ -1480,18 +959,21 @@ static void fit_image_in()
 }
 static void fit_image_w()
 {
+    if (G->current_file_index >= G->files.Count) return;
 	G->position = v2(0, 0);
 	G->req_truescale = (float)WW / G->graphics.main_image.w;
 	G->files[G->current_file_index].scaled = true;
 }
 static void fit_image_h()
 {
+    if (G->current_file_index >= G->files.Count) return;
 	G->position = v2(0, 0);
 	G->req_truescale = (float)WH / G->graphics.main_image.h;
 	G->files[G->current_file_index].scaled = true;
 }
 static void fit_image_1()
 {
+    if (G->current_file_index >= G->files.Count) return;
 	G->position = v2(0, 0);
 	G->req_truescale = 1;
 	G->files[G->current_file_index].scaled = true;
@@ -1534,46 +1016,89 @@ static void apply_settings() {
 		apply_scale(G->req_truescale);
 }
 #include <d3d11.h>
-static void load_image_post() {
-    DLOG_IMAGE("load_image_post START");
-    DLOG_IMAGE("current_file_index=%u, file_type=%d", G->current_file_index, G->files[G->current_file_index].type);
+template<typename T> static void release_resource(T*& ptr) {
+    if (ptr) ptr->Release();
+    ptr = nullptr;
+}
 
-    if (G->files[G->current_file_index].type == TYPE_GIF || G->files[G->current_file_index].type == TYPE_WEBP_ANIM) {
-        DLOG_ANIM("Processing animated image (GIF or animated WebP)");
-		if (G->anim_texture.d3d_texture != 0) {
-            DLOG_D3D("Releasing old anim_texture");
-			G->anim_texture.d3d_texture->Release();
-        }
-		if (G->anim_texture.d3d_texture == 0) {
-            DLOG_IMAGE("Calling refresh_display for animation");
-            refresh_display();
-        }
+static void release_texture(Texture& texture) {
+    release_resource(texture.srv);
+    release_resource(texture.srv_srgb);
+    release_resource(texture.d3d_texture);
+}
 
-        DLOG_D3D("Creating animation texture %dx%d", G->graphics.main_image.w, G->graphics.main_image.h);
-		G->anim_texture = create_texture(G->anim_buffer + G->anim_index * G->graphics.main_image.w * G->graphics.main_image.h * 4,
-		                                G->graphics.main_image.w, G->graphics.main_image.h, true);
-        DLOG_D3D("Animation texture created: d3d_texture=%p", G->anim_texture.d3d_texture);
+static void release_paint_canvas(Graphics *gfx) {
+    release_resource(gfx->paint_canvas_srv);
+    release_resource(gfx->paint_canvas_preview_srv);
+    release_resource(gfx->paint_canvas_uav);
+    release_resource(gfx->paint_canvas_preview_uav);
+}
+
+static void discard_image() {
+    Image& image = G->graphics.main_image;
+    unload_anim_image();
+    free(image.data);
+    image.data = nullptr;
+    image.has_exif = image.has_histo = false;
+    image.orientation = 0;
+    release_texture(image.texture);
+    release_texture(G->anim_texture);
+    release_paint_canvas(&G->graphics);
+}
+
+static void shutdown_graphics() {
+    Graphics& gfx = G->graphics;
+    if (gfx.device_ctx) gfx.device_ctx->ClearState();
+    discard_image();
+    release_texture(gfx.thumbs);
+    release_texture(gfx.logo_image);
+    G->check_mouse_hashes.clear();
+    if (G->ui) {
+        UI_shutdown(G->ui);
+        G->ui = nullptr;
+        G->ui_font = nullptr;
+    }
+    for (auto program : {&gfx.main_program, &gfx.bg_program, &gfx.crop_program,
+                         &gfx.lines_program, &gfx.paint_program}) {
+        release_resource(program->vertex_shader);
+        release_resource(program->pixel_shader);
+        release_resource(program->input_layout);
+        release_resource(program->constants_buffer);
+    }
+    release_resource(gfx.paint_cs_shader);
+    release_resource(gfx.paint_constants_buffer);
+    release_resource(gfx.lines_vertex_buffer);
+    release_resource(gfx.paint_blend_state);
+    release_resource(gfx.blend_state);
+    release_resource(gfx.raster_state);
+    release_resource(gfx.depth_stencil_state);
+    release_resource(gfx.sampler_linear);
+    release_resource(gfx.sampler_nearest);
+    release_resource(gfx.frame_buffer_view);
+    release_resource(gfx.depth_buffer_view);
+    release_resource(gfx.frame_buffer);
+    release_resource(gfx.depth_buffer);
+    release_resource(gfx.swap_chain);
+    release_resource(gfx.factory);
+    release_resource(gfx.device_ctx);
+    release_resource(gfx.device);
+}
+
+static bool load_image_post() {
+    Image& image = G->graphics.main_image;
+    bool first = !image.texture.d3d_texture && !G->anim_texture.d3d_texture;
+    release_texture(image.texture);
+    release_texture(G->anim_texture);
+    release_paint_canvas(&G->graphics);
+    if (first) refresh_display();
+    if (G->anim_frames) {
+        G->anim_texture = create_texture(nullptr, image.w, image.h, true);
+        if (!G->anim_texture.srv) { unload_anim_image(); return false; }
     } else {
-        DLOG_IMAGE("Processing static image");
-		if (G->graphics.main_image.texture.d3d_texture != 0) {
-            DLOG_D3D("Releasing old main_image.texture");
-			G->graphics.main_image.texture.d3d_texture->Release();
-        }
-
-		if (G->graphics.main_image.texture.d3d_texture == 0) {
-            DLOG_IMAGE("Calling refresh_display for static image");
-            refresh_display();
-        }
-
-        DLOG_D3D("Creating main texture %dx%d", G->graphics.main_image.w, G->graphics.main_image.h);
-		G->graphics.main_image.texture = create_texture(G->graphics.main_image.data, G->graphics.main_image.w, G->graphics.main_image.h, false);
-        DLOG_D3D("Main texture created: d3d_texture=%p", G->graphics.main_image.texture.d3d_texture);
-		if (G->graphics.main_image.data) {
-            DLOG_IMAGE("Freeing main_image.data after texture upload");
-			wfree(G->graphics.main_image.data);
-			//SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
-			G->graphics.main_image.data = 0;
-		}
+        image.texture = create_texture(image.data, image.w, image.h, false);
+        free(image.data);
+        image.data = nullptr;
+        if (!image.texture.srv) return false;
     }
 
     Reduced_Frac frac = reduced_fraction(G->graphics.main_image.w, G->graphics.main_image.h);
@@ -1589,130 +1114,37 @@ static void load_image_post() {
     DLOG_IMAGE("Applying settings");
     apply_settings();
 
-    {
-        Graphics *gfx = &G->graphics;
-
-        //~ Create textures for paint canvas.
-        if (gfx->paint_canvas_srv) {
-            gfx->paint_canvas_srv->Release();
-            gfx->paint_canvas_preview_srv->Release();
-            gfx->paint_canvas_srv         = NULL;
-            gfx->paint_canvas_preview_srv = NULL;
-        }
-        if (gfx->paint_canvas_uav) {
-            gfx->paint_canvas_uav->Release();
-            gfx->paint_canvas_preview_uav->Release();
-            gfx->paint_canvas_uav         = NULL;
-            gfx->paint_canvas_preview_uav = NULL;
-        }
-
-        // Only create paint canvas if main texture exists
-        if (G->graphics.main_image.texture.d3d_texture) {
-            D3D11_TEXTURE2D_DESC desc_main_image;
-            G->graphics.main_image.texture.d3d_texture->GetDesc(&desc_main_image);
-
-            ID3D11Texture2D *paint_canvas_tex;
-            ID3D11Texture2D *paint_canvas_preview_tex;
-            D3D11_TEXTURE2D_DESC desc_paint_canvas = {};
-            desc_paint_canvas.Width      = desc_main_image.Width;
-            desc_paint_canvas.Height     = desc_main_image.Height;
-            desc_paint_canvas.MipLevels  = 1;
-            desc_paint_canvas.ArraySize  = 1;
-            desc_paint_canvas.Format     = desc_main_image.Format;
-            desc_paint_canvas.SampleDesc = {1, 0};
-            desc_paint_canvas.Usage      = D3D11_USAGE_DEFAULT;
-            desc_paint_canvas.BindFlags  = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-            err(G->graphics.device->CreateTexture2D(&desc_paint_canvas, 0, &paint_canvas_tex));
-            err(G->graphics.device->CreateTexture2D(&desc_paint_canvas, 0, &paint_canvas_preview_tex));
-
-            D3D11_SHADER_RESOURCE_VIEW_DESC desc_srv = {};
-            desc_srv.Format                    = desc_paint_canvas.Format;
-            desc_srv.ViewDimension             = D3D11_SRV_DIMENSION_TEXTURE2D;
-            desc_srv.Texture2D.MostDetailedMip = 0;
-            desc_srv.Texture2D.MipLevels       = 1;
-            err(G->graphics.device->CreateShaderResourceView(paint_canvas_tex, &desc_srv, &gfx->paint_canvas_srv));
-            err(G->graphics.device->CreateShaderResourceView(paint_canvas_preview_tex, &desc_srv, &gfx->paint_canvas_preview_srv));
-
-            D3D11_UNORDERED_ACCESS_VIEW_DESC desc_uav = {};
-            desc_uav.Format              = desc_paint_canvas.Format;
-            desc_uav.ViewDimension       = D3D11_UAV_DIMENSION_TEXTURE2D;
-            desc_uav.Texture2D.MipSlice  = 0;
-            err(G->graphics.device->CreateUnorderedAccessView(paint_canvas_tex, &desc_uav, &gfx->paint_canvas_uav));
-            err(G->graphics.device->CreateUnorderedAccessView(paint_canvas_preview_tex, &desc_uav, &gfx->paint_canvas_preview_uav));
-
-            paint_canvas_tex->Release();
-            paint_canvas_preview_tex->Release();
-
-            const float c[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-            G->graphics.device_ctx->ClearUnorderedAccessViewFloat(gfx->paint_canvas_uav, c);
-            G->graphics.device_ctx->ClearUnorderedAccessViewFloat(gfx->paint_canvas_preview_uav, c);
+    // Publish both paint surfaces together, or leave painting disabled.
+    Graphics *gfx = &G->graphics;
+    if (image.texture.d3d_texture) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        image.texture.d3d_texture->GetDesc(&desc);
+        desc.MipLevels = 1;
+        desc.MiscFlags = 0;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        auto surface = [&](ID3D11ShaderResourceView **srv, ID3D11UnorderedAccessView **uav) {
+            ComPtr<ID3D11Texture2D> texture;
+            if (FAILED(gfx->device->CreateTexture2D(&desc, nullptr, &texture)) ||
+                FAILED(gfx->device->CreateShaderResourceView(texture.Get(), nullptr, srv)) ||
+                FAILED(gfx->device->CreateUnorderedAccessView(texture.Get(), nullptr, uav))) return false;
+            const float zero[4] = {};
+            gfx->device_ctx->ClearUnorderedAccessViewFloat(*uav, zero);
+            return true;
+        };
+        if (!surface(&gfx->paint_canvas_srv, &gfx->paint_canvas_uav) ||
+            !surface(&gfx->paint_canvas_preview_srv, &gfx->paint_canvas_preview_uav)) {
+            release_paint_canvas(gfx);
+            push_alert("Not enough graphics memory for painting");
         }
     }
-    DLOG_IMAGE("load_image_post END");
+    return true;
 }
 
-DWORD WINAPI loader_thread(LPVOID lpParam) {
-    DLOG_THREAD("loader_thread STARTED");
-    DLOG_MUTEX("Entering G->id_mutex for loader_thread");
-	EnterCriticalSection(&G->id_mutex);
-    Loader_Thread_Inputs *inputs = (Loader_Thread_Inputs *)lpParam;
-	bool should_free_inputs = inputs->heap_allocated;
-    DLOG_THREAD("Loader thread inputs: id=%u, dropped=%d, type=%d",
-                inputs->id, inputs->dropped, inputs->file_data->type);
-    debug_log_wstr("THREAD", "File path", inputs->file_data->file.path);
 
-	G->alert.timer = 0;
-	G->graphics.main_image.has_exif = 0;
-	G->graphics.main_image.orientation = 0;
-    DLOG_THREAD("files[%u].loading=%d", inputs->id, G->files[inputs->id].loading);
-    if (!G->files[inputs->id].loading) {
-        DLOG_LOADER("Dispatching to loader based on type=%d", inputs->file_data->type);
-		switch (inputs->file_data->type) {
-			case TYPE_STB_IMAGE:
-                DLOG_LOADER("Calling load_image_pre (TYPE_STB_IMAGE)");
-                load_image_pre(inputs->file_data->file.path, inputs->id, inputs->dropped);
-                break;
-			case TYPE_GIF:
-                DLOG_LOADER("Calling load_GIF_pre (TYPE_GIF)");
-                load_GIF_pre(inputs->file_data->file.path, inputs->id, inputs->dropped);
-                break;
-			case TYPE_WEBP:
-			case TYPE_WEBP_ANIM:
-                DLOG_LOADER("Calling load_webp_pre (TYPE_WEBP/TYPE_WEBP_ANIM)");
-                load_webp_pre(inputs->file_data->file.path, inputs->id, inputs->dropped, &inputs->file_data->type);
-                break;
-			case TYPE_PPM:
-                DLOG_LOADER("Calling load_ppm_pre (TYPE_PPM)");
-                load_ppm_pre(inputs->file_data->file.path, inputs->id, inputs->dropped, &inputs->file_data->type);
-                break;
-			case TYPE_MISC:
-                DLOG_LOADER("Calling load_image_wic_pre (TYPE_MISC)");
-                load_image_wic_pre(inputs->file_data->file.path, inputs->id, inputs->dropped, inputs->file_data);
-                break;
-            default:
-                DLOG_ERROR("Unknown file type: %d", inputs->file_data->type);
-                break;
-		}
-    } else {
-        DLOG_THREAD("Skipping load - file already loading");
-    }
-	if (should_free_inputs) {
-		free(inputs);
-	}
-	LeaveCriticalSection(&G->id_mutex);
-    DLOG_MUTEX("Left G->id_mutex for loader_thread");
-    DLOG_THREAD("Setting loader_event");
-	SetEvent(G->loader_event);
-    DLOG_THREAD("loader_thread ENDED");
-    return 0;
-}
-
-static int check_valid_extention(wchar_t *EXT) {
-    const int length = wcslen(EXT);
-    wchar_t *ext = (wchar_t *)malloc((length + 1) * sizeof(wchar_t));
-    ext[0] = '.';
-    for (int i = 1; i < length + 1; i++)
-        ext[i] = tolower(EXT[i]);
+static int check_valid_extention(const wchar_t *EXT) {
+    wchar_t ext[CUTE_FILES_MAX_EXT] = {};
+    if (!EXT || !*EXT || wcslen(EXT) >= array_size(ext)) return TYPE_UNKNOWN;
+    for (size_t i = 0; EXT[i]; ++i) ext[i] = towlower(EXT[i]);
 
     int result = TYPE_UNKNOWN;
     //    if      (wcscmp(ext, L".png")  == 0)	result = TYPE_STB_IMAGE;
@@ -1791,81 +1223,9 @@ static int check_valid_extention(wchar_t *EXT) {
 	else if (wcscmp(ext, L".webp")  == 0)   result = TYPE_MISC;
 	else if (wcscmp(ext, L".x3f")   == 0)   result = TYPE_MISC;
 
-    free(ext);
     return result;
 }
-static void remove_char(wchar_t *str, wchar_t ch) {
-    int len = wcslen(str);
 
-    for (int i = 0; i < len; i++) {
-        if (str[i] == ch) {
-            for (int j = i; j < len; j++) {
-                str[j] = str[j + 1];
-            }
-            len--;
-            i--;
-        }
-    }
-}
-
-bool is_valid_windows_path(wchar_t* path)  {
-    bool isValid = false;
-
-    if (PathFileExistsW(path))  {
-        if (PathIsRelativeW(path) == FALSE)  {
-            wchar_t drive[3];
-            wcsncpy(drive, path, 2);
-            drive[2] = '\0';
-            UINT driveType = GetDriveTypeW(drive);
-            if (driveType == DRIVE_FIXED || driveType == DRIVE_CDROM || driveType == DRIVE_RAMDISK ||
-                driveType == DRIVE_REMOTE || driveType == DRIVE_REMOVABLE)  {
-                isValid = true;
-            }
-        }
-    }
-
-    return isValid;
-}
-
-struct Folder_Entry  {
-    wchar_t wpath[MAX_PATH];
-	char path[MAX_PATH];
-};
-Folder_Entry *files_in_folder;
-
-bool string_equal(const wchar_t *a, const wchar_t *b)  {
-	while (true)  {
-		if (*a != *b) return false;
-		if (*a == 0) return true;
-		a++, b++;
-	}
-}
-
-void string_copy(wchar_t *d, const wchar_t *s)  {
-	while (true)  {
-		wchar_t c = *s++;
-		*d++ = c;
-		if (!c) break;
-	}
-}
-
-void string_append(wchar_t *d, const wchar_t *s)  {
-	while (*d) d++;
-	string_copy(d, s);
-}
-wchar_t *get_wc(char *c) {
-    const size_t cSize = strlen(c) + 1;
-    wchar_t* wc = new wchar_t[cSize];
-    mbstowcs(wc, c, cSize);
-
-    return wc;
-}
-void get_c(wchar_t* wc, char* target) {
-    const size_t wcSize = wcslen(wc) + 1;
-	if (wcSize >= MAX_PATH) assert(!"max path length!");
-	wcstombs(target, wc, wcSize);
-}
-int items_in_folder;
 
 static Sort_Order g_current_sort_order = Sort_Order_Name_Asc;
 
@@ -1928,37 +1288,14 @@ int cmp_files(const void* a, const void* b) {
     return result;
 }
 
-int cmp(const void* a, const void* b)  {
-    File_Data* A = (File_Data*)a;
-    File_Data* B = (File_Data*)b;
-    if      (A->index > B->index)  return  1;
-    else if (A->index < B->index)  return -1;
-    else                           return  0;
-}
-
-static void sort_folder() {
-    for (int i =0; i < G->files.Count; i++)
-        for (int j =0; j < items_in_folder; j++)
-            if (wcscmp(G->files[i].file.path, files_in_folder[j].wpath) == 0) {
-                G->files[i].index = j;
-                break;
-            }
-    qsort(G->files.Data, G->files.Count, sizeof(File_Data), cmp);
-}
 
 bool check_filepilot_sort(const wchar_t* folder_path, Sort_Order* detected_sort) {
     wchar_t session_path[MAX_PATH];
     if (!SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, session_path))) {
         return false;
     }
-    wcscat(session_path, L"\\Voidstar\\FilePilot\\FPilot-Session.json");
-
-    if (GetFileAttributesW(session_path) == INVALID_FILE_ATTRIBUTES) {
-        DLOG_SORT("FilePilot session file not found");
-        return false;
-    }
-
-    FILE* f = _wfopen(session_path, L"rb");
+    const std::wstring session = std::wstring(session_path) + L"\\Voidstar\\FilePilot\\FPilot-Session.json";
+    FILE* f = _wfopen(session.c_str(), L"rb");
     if (!f) {
         DLOG_SORT("Failed to open FilePilot session file");
         return false;
@@ -1968,12 +1305,17 @@ bool check_filepilot_sort(const wchar_t* folder_path, Sort_Order* detected_sort)
     long fsize = ftell(f);
     fseek(f, 0, SEEK_SET);
 
-    char* json_str = (char*)malloc(fsize + 1);
+    if (fsize <= 0 || fsize > 64 * 1024 * 1024) { fclose(f); return false; }
+    char* json_str = (char*)malloc((size_t)fsize + 1);
     if (!json_str) {
         fclose(f);
         return false;
     }
-    fread(json_str, 1, fsize, f);
+    if (fread(json_str, 1, fsize, f) != (size_t)fsize) {
+        free(json_str);
+        fclose(f);
+        return false;
+    }
     fclose(f);
     json_str[fsize] = 0;
 
@@ -1987,8 +1329,11 @@ bool check_filepilot_sort(const wchar_t* folder_path, Sort_Order* detected_sort)
 
     bool found = false;
 
-    char folder_utf8[MAX_PATH * 4];
-    WideCharToMultiByte(CP_UTF8, 0, folder_path, -1, folder_utf8, sizeof(folder_utf8), NULL, NULL);
+    char folder_utf8[CUTE_FILES_MAX_PATH * 4] = {};
+    if (!WideCharToMultiByte(CP_UTF8, 0, folder_path, -1, folder_utf8, sizeof(folder_utf8), NULL, NULL)) {
+        cJSON_Delete(root);
+        return false;
+    }
     for (char* p = folder_utf8; *p; p++) {
         if (*p == '\\') *p = '/';
         if (*p >= 'A' && *p <= 'Z') *p = *p + ('a' - 'A');
@@ -2046,39 +1391,14 @@ bool check_filepilot_sort(const wchar_t* folder_path, Sort_Order* detected_sort)
     return found;
 }
 
-struct Folder_Sort_Thread_data {
-    wchar_t *path;
-    wchar_t *FileName;
-};
-
-DWORD WINAPI folder_sort_thread(LPVOID lpParam) {
-    DLOG_SORT("folder_sort_thread STARTED");
-    DLOG_MUTEX("Entering G->sort_mutex");
-    EnterCriticalSection(&G->sort_mutex);
-    G->sorting = true;
-
-    Folder_Sort_Thread_data *data = (Folder_Sort_Thread_data *)lpParam;
-    if (!data || !data->path || !data->FileName) {
-        DLOG_ERROR("folder_sort_thread: invalid data!");
-        G->sorting = false;
-        LeaveCriticalSection(&G->sort_mutex);
-        return 0;
-    }
-
-    wchar_t *file_path = data->path;
-    wchar_t *file_name = data->FileName;
-
-    wchar_t folder_path[MAX_PATH];
-    wcscpy(folder_path, file_path);
-    wchar_t* last_slash = wcsrchr(folder_path, L'\\');
-    if (!last_slash) last_slash = wcsrchr(folder_path, L'/');
-    if (last_slash) *last_slash = L'\0';
+static void sort_images(dynarray<File_Data>& files, const wchar_t *file_path,
+                        const wchar_t *folder_path, bool use_filepilot) {
 
     Sort_Order detected_sort = Sort_Order_Name_Asc;
     bool found_sort_source = false;
 
     // Try FilePilot first
-    if (G->settings_sort_filepilot) {
+    if (use_filepilot) {
         if (check_filepilot_sort(folder_path, &detected_sort)) {
             found_sort_source = true;
             DLOG_SORT("Got sort order from FilePilot");
@@ -2201,586 +1521,10 @@ DWORD WINAPI folder_sort_thread(LPVOID lpParam) {
     }
 
     g_current_sort_order = detected_sort;
-
-    qsort(G->files.Data, G->files.Count, sizeof(File_Data), cmp_files);
-    DLOG_SORT("Sorted %d files with order %d", G->files.Count, detected_sort);
-
-    EnterCriticalSection(&G->id_mutex);
-    for (int i = 0; i < G->files.Count; i++) {
-        if (wcscmp(file_name, G->files[i].file.name) == 0) {
-            G->current_file_index = i;
-            break;
-        }
-        G->files[i].loading = false;
-        G->files[i].failed = false;
-    }
-    LeaveCriticalSection(&G->id_mutex);
-
-    free(data->FileName);
-    free(data->path);
-    G->sorting = false;
-    LeaveCriticalSection(&G->sort_mutex);
-    DLOG_SORT("folder_sort_thread ENDED");
-    return 0;
+    qsort(files.Data, files.Count, sizeof(File_Data), cmp_files);
 }
 
-DWORD WINAPI thumbs_thread(LPVOID lpParam) {
-    DLOG_THUMB("thumbs_thread STARTED");
-
-	IWICImagingFactory* pFactory = nullptr;
-	IWICBitmapScaler* pScaler = nullptr;
-	IWICBitmapClipper* pClipper = nullptr;
-	IWICFormatConverter* pConverter = nullptr;
-	CoInitialize(NULL);
-	CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pFactory));
-	pFactory->CreateBitmapScaler(&pScaler);
-	pFactory->CreateBitmapClipper(&pClipper);
-	pFactory->CreateFormatConverter(&pConverter);
-
-	i32 index_pro = clamp(G->current_file_index, 0, max(0, G->files.Count - 1));
-	i32 index_retro = clamp(G->current_file_index - 1, 0, max(0, G->files.Count - 1));
-    DLOG_THUMB("Starting from index_pro=%d, index_retro=%d, files.Count=%u", index_pro, index_retro, G->files.Count);
-
-	//for (int i = 0; i < G->files.Count; i++)
-	bool turn_pro = 0;
-	while(true)
-	{
-		// Check for abort signal before starting work
-		if(G->signals.new_folder) {
-            DLOG_THUMB("Aborting: new_folder signal detected");
-			break;
-        }
-
-        DLOG_MUTEX("Entering G->thumbs_mutex");
-		EnterCriticalSection(&G->thumbs_mutex);
-
-		// Re-check after acquiring mutex
-		if(G->signals.new_folder) {
-			LeaveCriticalSection(&G->thumbs_mutex);
-			break;
-		}
-
-		// Check bounds - the array may have been modified
-		if (G->files.Count == 0) {
-			LeaveCriticalSection(&G->thumbs_mutex);
-			break;
-		}
-
-		i32 i = turn_pro ? index_pro : index_retro;
-		if (turn_pro && index_pro > G->files.Count - 1) {
-			i = index_retro;
-			turn_pro = false;
-		} else if (!turn_pro && index_retro < 0) {
-			i = index_pro;
-			turn_pro = true;
-		}
-
-		// Final bounds check
-		if (i < 0 || i >= G->files.Count) {
-			LeaveCriticalSection(&G->thumbs_mutex);
-			break;
-		}
-
-		cf_file_t *file = &G->files[i].file;
-		i32 thumb_dim = THUMBS_DIM;
-
-		IWICBitmapDecoder* pDecoder = nullptr;
-		IWICBitmapSource* pThumbnail = nullptr;
-		IWICBitmapSource* pSource = nullptr;
-		IWICBitmapFrameDecode* pFrame = nullptr;
-		IWICFormatConverter* pConverter = nullptr;
-		IWICBitmapClipper* pClipper = nullptr;
-		IWICBitmapScaler* pScaler = nullptr;
-
-		HRESULT hr = pFactory->CreateDecoderFromFilename(file->path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &pDecoder);
-		if (SUCCEEDED(hr)) hr = pDecoder->GetThumbnail(&pThumbnail);
-
-		if (FAILED(hr) && pDecoder) hr = pDecoder->GetFrame(0, &pFrame);
-		if (SUCCEEDED(hr)) pSource = pThumbnail ? pThumbnail : pFrame;
-
-		if (SUCCEEDED(hr)) hr = pFactory->CreateFormatConverter(&pConverter);
-		if (SUCCEEDED(hr)) hr = pConverter->Initialize(pFrame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom);
-		if (SUCCEEDED(hr)) pSource = pConverter;
-
-		UINT o_w, o_h;
-		if (SUCCEEDED(hr)) hr = pSource->GetSize(&o_w, &o_h);
-
-		UINT sq_l = min(o_w, o_h);
-		UINT offsetX = (o_w - sq_l) / 2;
-		UINT offsetY = (o_h - sq_l) / 2;
-		WICRect rcClip = { (int)(offsetX), (int)(offsetY), (int)(sq_l), (int)(sq_l) };
-
-		if (SUCCEEDED(hr)) hr = pFactory->CreateBitmapClipper(&pClipper);
-		if (SUCCEEDED(hr)) hr = pClipper->Initialize(pSource, &rcClip);
-		if (SUCCEEDED(hr)) hr = pFactory->CreateBitmapScaler(&pScaler);
-		if (SUCCEEDED(hr)) hr = pScaler->Initialize(pClipper, thumb_dim, thumb_dim, WICBitmapInterpolationModeFant);
-
-		UINT stride = thumb_dim * 4;
-		UINT bufferSize = stride * thumb_dim;
-		BYTE* buffer = nullptr;
-		if (SUCCEEDED(hr)) {
-			buffer = (BYTE*)(malloc(bufferSize));
-			memset(buffer, 0, bufferSize);
-			hr = pScaler->CopyPixels(nullptr, stride, bufferSize, buffer);
-		}
-
-		if (SUCCEEDED(hr)) {
-			// Queue the upload for the main thread
-			EnterCriticalSection(&G->thumb_upload_mutex);
-			Pending_Thumb_Upload upload = {};
-			upload.buffer = buffer;
-			upload.index = i;
-			upload.thumb_dim = thumb_dim;
-			G->pending_thumb_uploads.push_back(upload);
-			LeaveCriticalSection(&G->thumb_upload_mutex);
-			buffer = nullptr; // main thread will free after upload
-		}
-
-		if (pSource && pSource != pThumbnail && pSource != pConverter) pSource->Release();
-		if (buffer) 	free(buffer);
-		if (pThumbnail) pThumbnail->Release();
-		if (pFrame)		pFrame->Release();
-		if (pConverter) pConverter->Release();
-		if (pClipper) 	pClipper->Release();
-		if (pScaler) 	pScaler->Release();
-		if (pDecoder) 	pDecoder->Release();
-
-		if (turn_pro)
-			index_pro++;
-		else
-			index_retro--;
-
-		turn_pro = !turn_pro;
-
-		// Mark thumb as loaded (still under mutex protection)
-		if (i >= 0 && i < G->files.Count) {
-			G->files[i].thumb_loaded = true;
-            DLOG_THUMB("Marked file[%d].thumb_loaded = true", i);
-		}
-
-		// Check termination conditions while still under mutex
-		bool should_break = (index_pro > G->files.Count - 1 && index_retro < 0) || G->signals.new_folder;
-		LeaveCriticalSection(&G->thumbs_mutex);
-        DLOG_MUTEX("Left G->thumbs_mutex");
-
-		if (should_break) {
-            DLOG_THUMB("Breaking: index_pro=%d, index_retro=%d, new_folder=%d", index_pro, index_retro, G->signals.new_folder);
-			break;
-        }
-	}
-
-    DLOG_THUMB("Cleaning up WIC objects");
-	if (pClipper) pClipper->Release();
-	if (pScaler) pScaler->Release();
-	if (pFactory) pFactory->Release();
-	CoUninitialize();
-
-    DLOG_THUMB("thumbs_thread ENDED");
-    return 0;
-}
-
-
-Folder_Sort_Thread_data sort_data;
-
-#define SCAN_FAILED 0
-#define SCAN_FILE 1
-#define SCAN_DIR 2
-
-static bool create_file_data_from_path(wchar_t *full_path, File_Data *out_file) {
-	if (!full_path || !out_file) return false;
-	memset(out_file, 0, sizeof(File_Data));
-	int len = wcslen(full_path);
-	if (len == 0 || PathIsDirectoryW(full_path)) return false;
-
-	wchar_t *last_slash = wcsrchr(full_path, L'\\');
-	if (!last_slash) last_slash = wcsrchr(full_path, L'/');
-	wchar_t *filename = last_slash ? last_slash + 1 : full_path;
-	wchar_t *ext = wcsrchr(filename, L'.');
-	if (!ext) return false;
-
-	int type = check_valid_extention(ext);
-	if (type == TYPE_UNKNOWN) return false;
-	out_file->type = type;
-
-	wcsncpy(out_file->file.path, full_path, CUTE_FILES_MAX_PATH - 1);
-	out_file->file.path[CUTE_FILES_MAX_PATH - 1] = 0;
-	wcsncpy(out_file->file.name, filename, CUTE_FILES_MAX_FILENAME - 1);
-	out_file->file.name[CUTE_FILES_MAX_FILENAME - 1] = 0;
-	wcsncpy(out_file->file.ext, ext, CUTE_FILES_MAX_EXT - 1);
-	out_file->file.ext[CUTE_FILES_MAX_EXT - 1] = 0;
-	stbi_convert_wchar_to_utf8(out_file->file.name_utf8, 1024, out_file->file.name);
-	return true;
-}
-
-struct Folder_Scan_Thread_Data {
-	wchar_t *full_path;
-	wchar_t *filename;
-};
-static Folder_Scan_Thread_Data folder_scan_data;
-
-DWORD WINAPI folder_scan_thread(LPVOID lpParam) {
-    DLOG_SCAN("folder_scan_thread STARTED");
-	Folder_Scan_Thread_Data *data = (Folder_Scan_Thread_Data *)lpParam;
-	wchar_t *full_path = data->full_path;
-	wchar_t *filename = data->filename;
-    debug_log_wstr("SCAN", "full_path", full_path);
-    debug_log_wstr("SCAN", "filename", filename);
-	G->scanning_folder = true;
-    DLOG_SCAN("G->scanning_folder = true");
-
-	int len = wcslen(full_path);
-	int newlen = len;
-	for (int i = len - 1; i > 0; i--) {
-		if (full_path[i] == '/' || full_path[i] == '\\') {
-			newlen = i + 1;
-			break;
-		}
-	}
-
-	wchar_t *BasePath = (wchar_t *)malloc((newlen + 1) * sizeof(wchar_t));
-	memcpy(BasePath, full_path, newlen * sizeof(wchar_t));
-	BasePath[newlen] = L'\0';
-    debug_log_wstr("SCAN", "BasePath", BasePath);
-
-	if (!is_valid_windows_path(BasePath)) {
-        DLOG_ERROR("Invalid Windows path");
-		free(BasePath);
-		G->scanning_folder = false;
-		if (G->folder_scan_event) SetEvent(G->folder_scan_event);
-		return 0;
-	}
-
-	cf_dir_t dir;
-    DLOG_SCAN("Opening directory");
-	cf_dir_open(&dir, BasePath);
-    DLOG_SIGNAL("Sending new_folder signal");
-	send_signal(G->signals.new_folder);
-    DLOG_MUTEX("Entering G->thumbs_mutex for folder_scan");
-	EnterCriticalSection(&G->thumbs_mutex);
-
-	// Clear any pending thumbnail uploads from the previous folder
-	EnterCriticalSection(&G->thumb_upload_mutex);
-	for (u32 i = 0; i < G->pending_thumb_uploads.Count; i++) {
-		free(G->pending_thumb_uploads[i].buffer);
-	}
-	G->pending_thumb_uploads.reset_count();
-	LeaveCriticalSection(&G->thumb_upload_mutex);
-
-	File_Data current_file_state = {0};
-	bool had_current_file = G->files.Count > 0;
-	if (had_current_file) current_file_state = G->files[0];
-    DLOG_SCAN("Resetting files array, had_current_file=%d", had_current_file);
-	G->files.reset_count();
-
-    int files_found = 0;
-	while (dir.has_next) {
-		cf_file_t file_0;
-		cf_read_file(&dir, &file_0);
-		if (file_0.is_dir) { cf_dir_next(&dir); continue; }
-		remove_char(file_0.path, '/');
-
-		int type = check_valid_extention(file_0.ext);
-		if (type == TYPE_UNKNOWN) { cf_dir_next(&dir); continue; }
-
-		File_Data new_file = {0};
-		new_file.type = type;
-		new_file.file = file_0;
-		stbi_convert_wchar_to_utf8(new_file.file.name_utf8, 1024, new_file.file.name);
-
-		// Get file metadata for sorting
-		new_file.file_size = file_0.size;
-		cf_time_t ftime;
-		if (cf_get_file_time(file_0.path, &ftime)) {
-			new_file.modified_time = ftime.time;
-		} else {
-			memset(&new_file.modified_time, 0, sizeof(FILETIME));
-		}
-
-		G->files.push_back(new_file);
-		cf_dir_next(&dir);
-        files_found++;
-	}
-	cf_dir_close(&dir);
-    DLOG_SCAN("Found %d valid files", files_found);
-
-	if (!G->sorting && G->settings_sort) {
-        DLOG_SORT("Starting folder sort");
-		sort_data.FileName = (wchar_t*)malloc((wcslen(filename) + 1) * sizeof(wchar_t));
-		memcpy(sort_data.FileName, filename, (wcslen(filename) + 1) * sizeof(wchar_t));
-		sort_data.path = (wchar_t*)malloc((wcslen(full_path) + 1) * sizeof(wchar_t));
-		memcpy(sort_data.path, full_path, (wcslen(full_path) + 1) * sizeof(wchar_t));
-		folder_sort_thread((LPVOID)&sort_data);
-	} else {
-        DLOG_SCAN("Skipping sort, finding current file index manually");
-		EnterCriticalSection(&G->id_mutex);
-		G->current_file_index = 0;
-		for (int i = 0; i < G->files.Count; i++) {
-			if (wcscmp(filename, G->files[i].file.name) == 0) {
-				G->current_file_index = i;
-                DLOG_SCAN("Found current file at index %d", i);
-				break;
-			}
-		}
-		LeaveCriticalSection(&G->id_mutex);
-	}
-
-	// Restore view state of the immediately-loaded file
-	if (had_current_file && G->current_file_index < G->files.Count) {
-        DLOG_SCAN("Restoring view state for current file");
-		EnterCriticalSection(&G->id_mutex);
-		G->files[G->current_file_index].scaled = current_file_state.scaled;
-		G->files[G->current_file_index].scale = current_file_state.scale;
-		G->files[G->current_file_index].pos = current_file_state.pos;
-		// Restore the file type in case it was updated during loading (e.g., TYPE_WEBP -> TYPE_WEBP_ANIM)
-		G->files[G->current_file_index].type = current_file_state.type;
-		LeaveCriticalSection(&G->id_mutex);
-	}
-
-	LeaveCriticalSection(&G->thumbs_mutex);
-    DLOG_MUTEX("Left G->thumbs_mutex for folder_scan");
-	free(BasePath);
-	free(data->full_path);
-	free(data->filename);
-	G->scanning_folder = false;
-	G->signals.new_folder = false;
-    DLOG_SCAN("G->scanning_folder = false");
-
-	if (G->settings_preview_thumbs) {
-        DLOG_THUMB("Creating thumbs_thread");
-		CreateThread(NULL, 0, thumbs_thread, 0, 0, NULL);
-    }
-	if (G->folder_scan_event) SetEvent(G->folder_scan_event);
-    DLOG_SCAN("folder_scan_thread ENDED");
-	return 0;
-}
-
-static bool load_image_immediate(wchar_t *full_path) {
-    DLOG_FILE("load_image_immediate START");
-    debug_log_wstr("FILE", "full_path", full_path);
-
-	if (!full_path || PathIsDirectoryW(full_path)) {
-        DLOG_ERROR("Invalid path or is directory");
-        return false;
-    }
-
-	File_Data temp_file;
-    DLOG_FILE("Creating file data from path");
-	if (!create_file_data_from_path(full_path, &temp_file)) {
-        DLOG_ERROR("create_file_data_from_path failed");
-        return false;
-    }
-    DLOG_FILE("File type: %d", temp_file.type);
-
-    DLOG_SIGNAL("Sending new_folder signal");
-	send_signal(G->signals.new_folder);
-    DLOG_MUTEX("Entering G->thumbs_mutex for immediate load");
-	EnterCriticalSection(&G->thumbs_mutex);
-
-    DLOG_FILE("Resetting files array and adding temp_file");
-	G->files.reset_count();
-	G->files.push_back(temp_file);
-	G->current_file_index = 0;
-	G->loaded = false;
-	G->scanning_folder = false;
-
-	int path_len = wcslen(full_path);
-	if (G->pending_folder_scan_path) free(G->pending_folder_scan_path);
-	G->pending_folder_scan_path = (wchar_t*)malloc((path_len + 1) * sizeof(wchar_t));
-	memcpy(G->pending_folder_scan_path, full_path, (path_len + 1) * sizeof(wchar_t));
-	G->pending_folder_scan = true;
-    DLOG_FILE("Set pending_folder_scan = true");
-	G->signals.new_folder = false;
-
-	LeaveCriticalSection(&G->thumbs_mutex);
-    DLOG_MUTEX("Left G->thumbs_mutex for immediate load");
-
-    DLOG_LOADER("Creating loader thread for immediate load");
-	Loader_Thread_Inputs *heap_inputs = create_loader_inputs(full_path, 0, &G->files[0], true);
-	CreateThread(NULL, 0, loader_thread, (LPVOID)heap_inputs, 0, NULL);
-    DLOG_FILE("load_image_immediate END - returning true");
-	return true;
-}
-
-static void start_deferred_folder_scan(wchar_t *full_path) {
-    DLOG_SCAN("start_deferred_folder_scan START");
-    debug_log_wstr("SCAN", "full_path", full_path);
-
-	if (!full_path || PathIsDirectoryW(full_path)) {
-        DLOG_ERROR("Invalid path or is directory");
-        return;
-    }
-
-	wchar_t *last_slash = wcsrchr(full_path, L'\\');
-	if (!last_slash) last_slash = wcsrchr(full_path, L'/');
-	wchar_t *filename = last_slash ? last_slash + 1 : full_path;
-    debug_log_wstr("SCAN", "filename", filename);
-
-	int path_len = wcslen(full_path);
-	folder_scan_data.full_path = (wchar_t*)malloc((path_len + 1) * sizeof(wchar_t));
-	memcpy(folder_scan_data.full_path, full_path, (path_len + 1) * sizeof(wchar_t));
-
-	int name_len = wcslen(filename);
-	folder_scan_data.filename = (wchar_t*)malloc((name_len + 1) * sizeof(wchar_t));
-	memcpy(folder_scan_data.filename, filename, (name_len + 1) * sizeof(wchar_t));
-
-    DLOG_SCAN("Creating folder_scan_thread");
-	CreateThread(NULL, 0, folder_scan_thread, (LPVOID)&folder_scan_data, 0, NULL);
-    DLOG_SCAN("start_deferred_folder_scan END");
-}
-
-static int scan_folder(wchar_t *path) {
-    DLOG_SCAN("scan_folder START");
-    if (path) debug_log_wstr("SCAN", "path", path);
-    else DLOG_SCAN("path is NULL");
-
-	int result = SCAN_FILE;
-    if (path == nullptr) {
-        DLOG_SCAN("path is NULL, resetting files");
-        G->files.reset_count();
-		return SCAN_DIR;
-    }
-
-
-    int len = wcslen(path);
-    wchar_t *BasePath = nullptr;
-    wchar_t *FileName = nullptr;
-    wchar_t *FullPath = nullptr;
-    int newlen = len;
-
-	if (PathIsDirectoryW(path))  {
-		BasePath = (wchar_t*)malloc((len + 2) * sizeof(wchar_t));
-		memcpy(BasePath, path, (len + 1) * sizeof(wchar_t));
-        BasePath[len] = '\\';
-        BasePath[len + 1] = 0;
-        FileName = (wchar_t*)malloc(8 * sizeof(wchar_t));
-        swprintf(FileName, 8, L"none");
-        G->current_file_index = 0;
-		result = SCAN_DIR;
-	} else {
-		remove_char(path, '/"');
-
-		for (int i = len - 1; i > 0; i--) {
-			if (path[i] == '/' || path[i] == '\\') {
-				newlen = i + 1;
-				break;
-			}
-		}
-
-		BasePath = (wchar_t *)malloc((newlen + 1) * sizeof(wchar_t));
-		FileName = (wchar_t *)malloc((len - newlen + 1) * sizeof(wchar_t));
-		memcpy(FileName, &path[newlen], (len - newlen) * sizeof(wchar_t));
-		memcpy(BasePath, path, newlen * sizeof(wchar_t));
-		BasePath[newlen] = '\0';
-		FileName[len - newlen] = '\0';
-
-        if (BasePath[0] && !FileName[0]) {
-            // When user executes program with something like: "C:\path\CactusViewer.exe" SomeImage.png
-            // FileName will be empty and BasePath will be the image name... swap and set BasePath to current working directory.
-            free(FileName);
-            FileName = BasePath;
-            const size_t name_len = wcslen(CURRENT_FOLDER) + 2;
-            BasePath = (wchar_t *)malloc(name_len * sizeof(wchar_t));
-            swprintf(BasePath, name_len, L"%ls%lc", CURRENT_FOLDER, L'\\');
-        } else if (PathFileExistsW(BasePath) && PathIsRelativeW(BasePath)) {
-            // If BasePath is relative, append it to current working directory.
-            wchar_t *Tmp = BasePath;
-            const size_t name_len = wcslen(Tmp) + wcslen(CURRENT_FOLDER) + 2;
-            BasePath = (wchar_t *)malloc(name_len * sizeof(wchar_t));
-            swprintf(BasePath, name_len, L"%ls\\%ls%lc", CURRENT_FOLDER, Tmp, L'\\');
-            free(Tmp);
-        }
-
-		const size_t name_len = wcslen(BasePath) + wcslen(FileName) + 1;
-        FullPath = (wchar_t *)malloc(name_len * sizeof(wchar_t));
-        swprintf(FullPath, name_len, L"%ls%ls%lc", BasePath, FileName, L'\0');
-	}
-    if (!is_valid_windows_path(BasePath))  {
-        G->files.reset_count();
-        free(BasePath);
-        free(FileName);
-        free(FullPath);
-        return SCAN_FAILED;
-    }
-
-    cf_dir_t dir;
-    cf_dir_open(&dir, BasePath);
-
-	send_signal(G->signals.new_folder);
-
-	EnterCriticalSection(&G->thumbs_mutex);
-
-    G->files.reset_count();
-
-    while (dir.has_next) {
-        cf_file_t file_0;
-        cf_read_file(&dir, &file_0);
-
-        if (file_0.is_dir) {
-            cf_dir_next(&dir);
-            continue;
-        }
-        remove_char(file_0.path, '/');
-
-		int type = check_valid_extention(file_0.ext);
-		if (type == TYPE_UNKNOWN) {
-			if (wcscmp(FileName, file_0.name) == 0) {
-				char err[128] = { 0 };
-				sprintf(err, "Cannot open files of the type '%S'.", file_0.ext);
-				push_alert(err, Alert_Error);
-				result = SCAN_FAILED;
-				break;
-			}
-            cf_dir_next(&dir);
-            continue;
-        }
-		File_Data new_file;
-        G->files.push_back(new_file);
-		G->files.back().type = type;
-
-        cf_file_t *file = &G->files.back().file;
-        *file = file_0;
-	    stbi_convert_wchar_to_utf8(file->name_utf8, 1024, file->name);
-
-        cf_dir_next(&dir);
-    }
-    cf_dir_close(&dir);
-
-    if (G->files.Count == 0)
-        result = SCAN_FAILED;
-	if (result == SCAN_FAILED)
-		goto cleanup;
-
-    if (!G->sorting && G->settings_sort) {
-        sort_data.FileName = (wchar_t*)malloc((wcslen(FileName) + 1) * sizeof(wchar_t));
-        memcpy(sort_data.FileName, FileName,  (wcslen(FileName) + 1) * sizeof(wchar_t));
-        // The sorter strips the last component and frees its own copy.
-        sort_data.path = _wcsdup(result == SCAN_DIR ? BasePath : FullPath);
-        //CreateThread(NULL, 0, folder_sort_thread, (LPVOID)&sort_data, 0, NULL);
-		folder_sort_thread((LPVOID)&sort_data); // seems to be performant and not need to be multithreadded
-	} else {
-		G->current_file_index = 0;
-	}
-
-	for (int i = 0; i < G->files.Count; i++) {
-		if (wcscmp(FileName, G->files[i].file.name) == 0) {
-			G->current_file_index = i;
-			break;
-		}
-	}
-	cleanup:
-    free(BasePath);
-    free(FileName);
-    free(FullPath);
-
-	LeaveCriticalSection(&G->thumbs_mutex);
-
-	G->signals.new_folder = false;
-
-	if (G->settings_preview_thumbs)
-		CreateThread(NULL, 0, thumbs_thread, 0, 0, NULL);
-
-    return result;
-}
+#include "folder_loader.cpp"
 
 
 
@@ -2818,11 +1562,9 @@ static HRESULT save_image(Encoder_Format encoder_format, wchar_t* path, bool cli
 
 	Graphics* ctx = &G->graphics;
 
-	IWICBitmapEncoder* encoder = 0;
-	IWICStream* stream = 0;
-	IWICBitmapFrameEncode* frame = 0;
-
-	HRESULT hr = 0;
+    if (!G->loaded || !G->files.Count || G->files[G->current_file_index].failed ||
+        G->signals.init_step_2 || !ctx->main_image.texture.srv) return E_FAIL;
+    HRESULT hr = S_OK;
 	if (!clipboard && path == 0) {
 		push_alert("Failed to fetch file path from `save as` dialogue.");
 		return -1;
@@ -2830,7 +1572,8 @@ static HRESULT save_image(Encoder_Format encoder_format, wchar_t* path, bool cli
 
 	DXGI_FORMAT image_format = DXGI_FORMAT_B8G8R8A8_UNORM;
 
-	v2 new_size = _v2(G->crop_b - G->crop_a);
+    v2 new_size = _v2(G->crop_b - G->crop_a);
+    if (new_size.x <= 0 || new_size.y <= 0) return E_INVALIDARG;
 
 	// create an offscreen texture
 	D3D11_TEXTURE2D_DESC tex_desc = { };
@@ -2845,10 +1588,12 @@ static HRESULT save_image(Encoder_Format encoder_format, wchar_t* path, bool cli
 	tex_desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 	tex_desc.CPUAccessFlags = 0;
 	tex_desc.MiscFlags = 0;
-	ID3D11Texture2D* offscreen_texture = nullptr;
-	ID3D11RenderTargetView* offscreen_texture_rtv = nullptr;
-	hr = ctx->device->CreateTexture2D(&tex_desc, NULL, &offscreen_texture);
-	hr = ctx->device->CreateRenderTargetView(offscreen_texture, NULL, &offscreen_texture_rtv);
+    ComPtr<ID3D11Texture2D> offscreen_texture;
+    ComPtr<ID3D11RenderTargetView> offscreen_texture_rtv;
+    hr = ctx->device->CreateTexture2D(&tex_desc, nullptr, &offscreen_texture);
+    if (FAILED(hr)) return hr;
+    hr = ctx->device->CreateRenderTargetView(offscreen_texture.Get(), nullptr, &offscreen_texture_rtv);
+    if (FAILED(hr)) return hr;
 
 	// run the shaders on it
 	ctx->device_ctx->ClearState();
@@ -2873,7 +1618,7 @@ static HRESULT save_image(Encoder_Format encoder_format, wchar_t* path, bool cli
 	ctx->device_ctx->PSSetSamplers(0, 1, &ctx->sampler_nearest);
 	ctx->device_ctx->RSSetState(ctx->raster_state);
 	ctx->device_ctx->RSSetViewports(1, &vp);
-	ctx->device_ctx->OMSetRenderTargets(1, &offscreen_texture_rtv, nullptr); // we don't need a depth/stencil view here
+	ctx->device_ctx->OMSetRenderTargets(1, offscreen_texture_rtv.GetAddressOf(), nullptr); // we don't need a depth/stencil view here
 	ctx->device_ctx->Draw(4, 0);
 
     // Draw paint canvas.
@@ -2904,116 +1649,70 @@ static HRESULT save_image(Encoder_Format encoder_format, wchar_t* path, bool cli
 	staging_desc.BindFlags = 0;
 	staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 
-	// Declare these early to avoid goto skipping initialization warnings
-	IPropertyBag2 *property_bag = NULL;
-	WICPixelFormatGUID req_pixel_format = GUID_WICPixelFormat32bppBGRA; // Direct3D defaults to BGRA for some reason
-	WICPixelFormatGUID pixel_format = req_pixel_format;
+    ComPtr<ID3D11Texture2D> staging;
+    hr = ctx->device->CreateTexture2D(&staging_desc, nullptr, &staging);
+    if (FAILED(hr)) return hr;
+    ctx->device_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    ctx->device_ctx->CopyResource(staging.Get(), offscreen_texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    hr = ctx->device_ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) return hr;
+    struct UnmapGuard {
+        ID3D11DeviceContext *context;
+        ID3D11Texture2D *texture;
+        ~UnmapGuard() { context->Unmap(texture, 0); }
+    } unmap{ctx->device_ctx, staging.Get()};
+    BYTE *data = (BYTE*)mapped.pData;
+    if (!data) return E_FAIL;
+    UINT width = staging_desc.Width, height = staging_desc.Height;
+    if (clipboard) {
+        // Top-down, tightly packed BGRA. Windows owns the DIB only on success.
+        size_t pitch = size_t(width) * 4;
+        HGLOBAL memory = GlobalAlloc(GHND, sizeof(BITMAPINFOHEADER) + pitch * height);
+        if (!memory) return E_OUTOFMEMORY;
+        auto header = (BITMAPINFOHEADER*)GlobalLock(memory);
+        if (!header) { GlobalFree(memory); return E_FAIL; }
+        header->biSize = sizeof(*header);
+        header->biWidth = width;
+        header->biHeight = -LONG(height);
+        header->biPlanes = 1;
+        header->biBitCount = 32;
+        header->biCompression = BI_RGB;
+        for (UINT y = 0; y < height; ++y)
+            memcpy((BYTE*)(header + 1) + y * pitch, data + size_t(y) * mapped.RowPitch, pitch);
+        GlobalUnlock(memory);
+        if (!OpenClipboard(hwnd)) { GlobalFree(memory); return E_FAIL; }
+        bool accepted = EmptyClipboard() && SetClipboardData(CF_DIB, memory);
+        CloseClipboard();
+        if (!accepted) GlobalFree(memory);
+        return accepted ? S_OK : E_FAIL;
+    }
 
-	ID3D11Texture2D* staging_texture = nullptr;
-	hr = ctx->device->CreateTexture2D(&staging_desc, nullptr, &staging_texture);
-	if (FAILED(hr)) {
-		goto cleanup;
-	}
-
-	// Copy the whole texture from the render target to the staging texture
-	ctx->device_ctx->CopySubresourceRegion(staging_texture, 0, 0, 0, 0, offscreen_texture, 0, 0);
-
-	// Map the staging texture
-	D3D11_MAPPED_SUBRESOURCE mapped_resource;
-	hr = ctx->device_ctx->Map(staging_texture, 0, D3D11_MAP_READ, 0, &mapped_resource);
-	if (FAILED(hr)) {
-		goto cleanup;
-	}
-
-	u8* data = reinterpret_cast<u8*>(mapped_resource.pData);
-	if (data == nullptr) {
-		printf("invalid data ptr\n");
-		goto cleanup;
-	}
-
-	if (clipboard) {
-		// @hkva: GdiPlus required here as Gdi32 does not easily support bitmaps with alpha channels.
-		//	      First create a device-independent bitmap (GdiPlus::Bitmap), then convert to a
-		//		  device-compatible bitmap for WinAPI use.
-		// References:
-		//        https://github.com/nakst/imgview/blob/d3e918b7f65cfb5a595b1b756c69cd1c1a30b13e/imgview.cpp#L574
-
-		Gdiplus::Bitmap dib(new_size.x, new_size.y, mapped_resource.RowPitch, PixelFormat32bppARGB, data);
-		if (dib.GetLastStatus() != Gdiplus::Ok) {
-			printf("Failed to create GDI+ bitmap\n");
-			return 1;
-		}
-
-		HBITMAP hdib;
-		dib.GetHBITMAP(0, &hdib);
-
-		DIBSECTION hdibs;
-		GetObject(hdib, sizeof(hdibs), &hdibs);
-
-		HBITMAP ddb = CreateDIBitmap(hdc, &hdibs.dsBmih, CBM_INIT, hdibs.dsBm.bmBits, (const BITMAPINFO*)&hdibs.dsBmih, DIB_RGB_COLORS);
-		if (!ddb) {
-			printf("Failed to to convert GDI+ bitmap to a device-compatible bitmap\n");
-			return 1;
-		}
-
-		if (!OpenClipboard(NULL)) {
-			printf("Failed to open clipboard\n");
-			return 1;
-		}
-		EmptyClipboard();
-		SetClipboardData(CF_BITMAP, ddb);
-		CloseClipboard();
-
-		DeleteObject(ddb);
-
-		goto cleanup;
-	}
-
-	// Read the pixel value BGRA (!)
-	CoInitialize(NULL);
-	hr = CoCreateInstance(CLSID_WICImagingFactory,
-	                      NULL,
-	                      CLSCTX_INPROC_SERVER,
-	                      IID_IWICImagingFactory,
-	                      (LPVOID*) & G->wic_factory);
-	UINT width = new_size.x;
-	UINT height = new_size.y;
-	UINT stride = mapped_resource.RowPitch;
-	UINT buffer_size = stride * height;
-	if (SUCCEEDED(hr))	hr = G->wic_factory->CreateStream(&stream);
-	if (SUCCEEDED(hr))	hr = stream->InitializeFromFilename(path, GENERIC_WRITE);
-	if (SUCCEEDED(hr))	hr = G->wic_factory->CreateEncoder(get_GUID(encoder_format), nullptr, &encoder);
-	if (SUCCEEDED(hr))	hr = encoder->Initialize(stream, WICBitmapEncoderNoCache);
-	if (SUCCEEDED(hr))	hr = encoder->CreateNewFrame(&frame, &property_bag);
-	if (SUCCEEDED(hr))	hr = frame->Initialize(property_bag);  // No encoder parameters
-	if (SUCCEEDED(hr))	hr = frame->SetSize(width, height);
-	if (SUCCEEDED(hr))	hr = frame->SetPixelFormat(&pixel_format);
-	//	if (SUCCEEDED(hr)) // We're expecting to write out 32bppBGRA. Fail if the encoder cannot do it.
-	//		hr = IsEqualGUID(req_pixel_format, pixel_format) ? S_OK : E_FAIL;
-	if (SUCCEEDED(hr)) 	hr = frame->WritePixels(height, stride, buffer_size, data);
-	if (SUCCEEDED(hr)) 	hr = frame->Commit();
-	if (SUCCEEDED(hr)) 	hr = encoder->Commit();
-	if (SUCCEEDED(hr)) {
-		printf("saved!\n");
-	} else {
-		printf("failed!\n");
-	}
-
-	cleanup:
-
-	if (frame) frame->Release();
-	if (stream) stream->Release();
-	if (encoder) encoder->Release();
-
-	if (offscreen_texture_rtv) offscreen_texture_rtv->Release();
-	if (offscreen_texture) offscreen_texture->Release();
-
-	if (staging_texture) ctx->device_ctx->Unmap(staging_texture, 0);
-	if (staging_texture) staging_texture->Release();
-
-	CoUninitialize();
-
-	return hr;
+    ComScope com;
+    if (FAILED(com.status)) return com.status;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<IWICBitmapSource> converted;
+    WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+    hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr)) hr = factory->CreateBitmapFromMemory(width, height, format,
+        mapped.RowPitch, mapped.RowPitch * height, data, &bitmap);
+    if (SUCCEEDED(hr)) hr = factory->CreateEncoder(get_GUID(encoder_format), nullptr, &encoder);
+    if (SUCCEEDED(hr)) hr = factory->CreateStream(&stream);
+    if (SUCCEEDED(hr)) hr = stream->InitializeFromFilename(path, GENERIC_WRITE);
+    if (SUCCEEDED(hr)) hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+    if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(&frame, nullptr);
+    if (SUCCEEDED(hr)) hr = frame->Initialize(nullptr);
+    if (SUCCEEDED(hr)) hr = frame->SetSize(width, height);
+    if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&format);
+    if (SUCCEEDED(hr)) hr = WICConvertBitmapSource(format, bitmap.Get(), &converted);
+    if (SUCCEEDED(hr)) hr = frame->WriteSource(converted.Get(), nullptr);
+    if (SUCCEEDED(hr)) hr = frame->Commit();
+    if (SUCCEEDED(hr)) hr = encoder->Commit();
+    return hr;
 }
 
 
@@ -3023,7 +1722,8 @@ HRESULT save_as_dialogue() {
 	PWSTR file_path = 0;
 	UINT selected_encoder_index = 0;
 
-	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    ComScope com;
+    if (FAILED(com.status)) return com.status;
 	HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, NULL, CLSCTX_ALL,
 	                              IID_IFileSaveDialog, reinterpret_cast<void**>(&dialogue));
 
@@ -3049,9 +1749,7 @@ HRESULT save_as_dialogue() {
 
 	if (item) 		item->Release();
 	if (dialogue) 	dialogue->Release();
-	if (file_path)	free(file_path);
-
-	CoUninitialize();
+    CoTaskMemFree(file_path);
 
 	return hr;
 }
@@ -3062,7 +1760,8 @@ void file_open_dialogue() {
 	IShellItem *item = 0;
 	PWSTR file_path = 0;
 
-	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    ComScope com;
+    if (FAILED(com.status)) return;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL,
             IID_IFileOpenDialog, reinterpret_cast<void**>(&dialogue));
 	COMDLG_FILTERSPEC extensions[] = {  { L"Images", L"*.3fr;*.ari;*.arw;*.avci;*.avcs;*.avif;*.avifs;*.bay;*.bmp;*.cap;*.cr2;*.cr3;*.crw;*.cur;*.dcr;*.dcs;*.dds;*.dib;*.dng;*.drf;*.eip;*.erf;*.exif;*.fff;*.gif;*.heic;*.heics;*.heif;*.heifs;*.hif;*.ico;*.icon;*.iiq;*.jfif;*.jpe;*.jpeg;*.jpg;*.jxr;*.k25;*.kdc;*.mef;*.mos;*.mrw;*.nef;*.nrw;*.orf;*.ori;*.pef;*.png;*.ptx;*.pxn;*.raf;*.raw;*.rle;*.rw2;*.rwl;*.sr2;*.srf;*.srw;*.tif;*.tiff;*.wdp;*.webp;*.x3f" },
@@ -3078,22 +1777,17 @@ void file_open_dialogue() {
 		hr = dialogue->GetResult(&item);
 	if (SUCCEEDED(hr))
 		hr = item->GetDisplayName(SIGDN_FILESYSPATH, &file_path);
-	if (SUCCEEDED(hr)) {
-		if (!G->loading_dropped_file) {
-			size_t len = wcslen(file_path);
-			global_temp_path = (wchar_t *)malloc((len + 1) * sizeof(wchar_t));
-			memcpy(global_temp_path, file_path, (len + 1) * sizeof(wchar_t));
-			global_temp_path[len] = 0;
-		}
-		G->dropped_file = true;
-	}
+    if (SUCCEEDED(hr) && file_path) {
+        pending_drop_path = file_path;
+        G->force_loop = true;
+    }
 
 	cleanup:
 
 	if (item) 		item->Release();
 	if (dialogue) 	dialogue->Release();
 
-    CoUninitialize();
+    CoTaskMemFree(file_path);
 }
 bool should_show_gui() {
     POINT cursorPos;
@@ -3108,6 +1802,8 @@ static v4 read_texture_pixel(ID3D11Texture2D* renderTargetTexture, iv2 pixel) {
 	// Create a staging texture with a single pixel size and the same format as the render target
 	D3D11_TEXTURE2D_DESC staging_desc;
 	renderTargetTexture->GetDesc(&staging_desc);
+    pixel.x = clamp(pixel.x, 0, (int)staging_desc.Width - 1);
+    pixel.y = clamp(pixel.y, 0, (int)staging_desc.Height - 1);
 	staging_desc.Width = 1;
 	staging_desc.Height = 1;
 	staging_desc.MipLevels = 1;
@@ -3123,8 +1819,6 @@ static v4 read_texture_pixel(ID3D11Texture2D* renderTargetTexture, iv2 pixel) {
 		return v4(0, 0, 0, 0);
 
 	// Copy the specific pixel from the render target to the staging texture
-	pixel.x = clamp(pixel.x, 0, WW);
-	pixel.y = clamp(pixel.y, 0, WH);
 	D3D11_BOX source_region;
 	source_region.left = pixel.x;
 	source_region.top = pixel.y;
@@ -3163,41 +1857,20 @@ static v4 read_texture_pixel(ID3D11Texture2D* renderTargetTexture, iv2 pixel) {
 	return result;
 }
 
-void set_clipboard_text(const char* text, int len_raw = -1) {
-	OpenClipboard(NULL);
-	EmptyClipboard();
-	if (len_raw < 0)
-		len_raw = strlen(text);
-	const size_t len = (len_raw + 1) * sizeof(char);
-	HGLOBAL h_memory = GlobalAlloc(GMEM_MOVEABLE, len);
-	if (h_memory == NULL) {
-		CloseClipboard();
-		return;
-	}
-	char* clipboard_text = static_cast<char*>(GlobalLock(h_memory));
-	clipboard_text[len_raw] = 0;
-	memcpy(clipboard_text, text, len);
-	GlobalUnlock(h_memory);
-	SetClipboardData(CF_TEXT, h_memory);
-	CloseClipboard();
-	GlobalFree(h_memory);
-}
-char* get_clipboard_text() {
-	OpenClipboard(NULL);
-	HANDLE h_data = GetClipboardData(CF_TEXT);
-	if (h_data == NULL) {
-		CloseClipboard();
-		return NULL;
-	}
-	char* data = static_cast<char*>(GlobalLock(h_data));
-	const size_t len = strlen(data) + 1;
-	char* pText = static_cast<char*>(malloc(len));
-	if (pText != NULL) {
-		memcpy(pText, data, len);
-	}
-	GlobalUnlock(h_data);
-	CloseClipboard();
-	return pText;
+void set_clipboard_text(const char *text, int len_raw = -1) {
+    if (!text) return;
+    size_t len = len_raw < 0 ? strlen(text) : (size_t)len_raw;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, len + 1);
+    if (!memory) return;
+    char *dest = (char*)GlobalLock(memory);
+    if (!dest) { GlobalFree(memory); return; }
+    memcpy(dest, text, len);
+    dest[len] = '\0';
+    GlobalUnlock(memory);
+    if (!OpenClipboard(hwnd)) { GlobalFree(memory); return; }
+    bool accepted = EmptyClipboard() && SetClipboardData(CF_TEXT, memory);
+    CloseClipboard();
+    if (!accepted) GlobalFree(memory);
 }
 
 static void reset_image_edit() {
@@ -3663,7 +2336,7 @@ static void update_gui() {
 				G->check_mouse_hashes.push_back(control_menu->hash);
 				UI_push_parent_defer(ctx, control_menu)
 				{
-					if (G->files.Count && (G->files[G->current_file_index].type == TYPE_GIF || G->files[G->current_file_index].type == TYPE_WEBP_ANIM)) {
+					if (G->loaded && G->anim_frames > 1) {
 						UI_Button_Style style_main = btn_default;
 						UI_Button_Style style_side = btn_default;
 						style_side.size = v2(35, 30);
@@ -3674,7 +2347,7 @@ static void update_gui() {
 						f32 req_index_f = G->anim_index;
 						sprintf(slider_style.string, "frame: %i \\ %i", G->anim_index, G->anim_frames - 1);
 						UI_slider(&slider_style, axis_x,  &req_index_f, 0, G->anim_frames - 1, UI_hash_djb2(ctx, "gif_slider"));
-						G->anim_index = req_index_f;
+						G->anim_index = clamp((int)req_index_f, 0, G->anim_frames - 1);
 						int req_index_i = G->anim_index;
 						UI_push_parent_defer(ctx, UI_bar(axis_x))
 						{
@@ -3683,7 +2356,7 @@ static void update_gui() {
 								if (UI_button(&style_side, "<<")) req_index_i--;
 							}
 							if (UI_button(&style_main, str_button)) G->anim_play = !G->anim_play;
-							UI_set_disabled_defer((G->anim_play || G->anim_index == 0)) {
+							UI_set_disabled_defer((G->anim_play || G->anim_index == G->anim_frames - 1)) {
 								if (UI_button(&style_side, ">>")) req_index_i++;
 							}
 							G->anim_index = clamp(req_index_i, 0, G->anim_frames - 1);
@@ -3731,7 +2404,7 @@ static void update_gui() {
 					{
 						UI_set_disabled_defer(true)
 						{
-							UI_slider(&slider_style, axis_x, &file, 0, G->files.Count - 1, UI_hash_djb2(ctx, "file slider"));
+							UI_slider(&slider_style, axis_x, &file, 0, max(1, G->files.Count - 1), UI_hash_djb2(ctx, "file slider"));
 						}
 						UI_Button_Style bs = btn_default;
 						bs.size = v2(30, 15);
@@ -3908,7 +2581,7 @@ static void update_gui() {
 					{
 						UI_push_hash(ctx, UI_hash_djb2(ctx, "thumbs"));
 						for (int i = start_index; i < end_index; i++) {
-							UI_Button_Style thumb_style;
+							UI_Button_Style thumb_style = {};
 							thumb_style.color_bg.base = theme->bg_main_2;
 							thumb_style.color_bg.hot = theme->bg_main_3;
 							thumb_style.color_bg.active = theme->bg_main_4;
@@ -4357,7 +3030,7 @@ static void paint_render(ID3D11UnorderedAccessView *target_uav, const Shader_Con
     ID3D11DeviceContext1 *ctx = G->graphics.device_ctx;
 
     D3D11_MAPPED_SUBRESOURCE mapped;
-    ctx->Map(G->graphics.paint_constants_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(ctx->Map(G->graphics.paint_constants_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
     memcpy(mapped.pData, &constants, sizeof(Shader_Constants_Paint));
     ctx->Unmap(G->graphics.paint_constants_buffer, 0);
 
@@ -4380,7 +3053,7 @@ static void paint_render(ID3D11UnorderedAccessView *target_uav, const Shader_Con
 
 static void paint_update()
 {
-    if (G->files.Count <= 0 || !G->graphics.paint_canvas_uav)
+    if (!G->loaded || G->files.Count <= 0 || !G->graphics.paint_canvas_uav)
         return;
 
     if (keydn(Key_B)) {
@@ -4466,17 +3139,16 @@ enum Drag_index {
 };
 
 static bool delete_current_image() {
+    if (!G->loaded || busy_loading() || !pending_drop_path.empty()) return false;
 	if (G->files.Count == 0) return false;
 	if (G->current_file_index >= G->files.Count) return false;
+    if (G->files[G->current_file_index].failed) return false;
 
 	wchar_t *file_path = G->files[G->current_file_index].file.path;
 
 	// Double null-terminated string required by SHFileOperation
-	size_t len = wcslen(file_path);
-	wchar_t *path_buffer = (wchar_t *)calloc(len + 2, sizeof(wchar_t));
-	wcscpy(path_buffer, file_path);
-	path_buffer[len] = L'\0';
-	path_buffer[len + 1] = L'\0';
+    wchar_t path_buffer[CUTE_FILES_MAX_PATH + 1] = {};
+    wcscpy(path_buffer, file_path);
 
 	SHFILEOPSTRUCTW file_op = {0};
 	file_op.hwnd = hwnd;
@@ -4486,7 +3158,6 @@ static bool delete_current_image() {
 	file_op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
 
 	int result = SHFileOperationW(&file_op);
-	free(path_buffer);
 
 	if (result != 0 || file_op.fAnyOperationsAborted) {
 		push_alert("Failed to delete file", Alert_Error);
@@ -4498,29 +3169,16 @@ static bool delete_current_image() {
 }
 
 static void shuffle_folder() {
-	// Stop current thumbs_thread
-	send_signal(G->signals.new_folder);
-	EnterCriticalSection(&G->thumbs_mutex);
-
-	for (int i = G->files.Count - 1; i > 0; i--) {
-		int j = rand() % (i + 1);
-		swap(File_Data, G->files[i], G->files[j]);
-	}
-	// Reset thumb_loaded flags since atlas positions no longer match
-	for (int i = 0; i < G->files.Count; i++) {
-		G->files[i].thumb_loaded = false;
-	}
-
-	LeaveCriticalSection(&G->thumbs_mutex);
-	G->signals.new_folder = false;
-
-		G->current_file_index = 0;
-		G->signals.reload_file = true;
-	G->req_file_index = 0;
-
-	// Restart thumbnail loading
-	if (G->settings_preview_thumbs)
-		CreateThread(NULL, 0, thumbs_thread, 0, 0, NULL);
+    if (busy_loading() || G->files.Count < 2) return;
+    stop_thumbnails();
+    for (int i = G->files.Count - 1; i > 0; --i) {
+        int j = rand() % (i + 1);
+        swap(File_Data, G->files[i], G->files[j]);
+    }
+    for (int i = 0; i < G->files.Count; ++i) G->files[i].thumb_loaded = false;
+    G->current_file_index = G->req_file_index = 0;
+    G->signals.reload_file = true;
+    start_thumbnails();
 }
 
 static void update_logic() {
@@ -4549,7 +3207,7 @@ static void update_logic() {
         G->pixel_grid = !G->pixel_grid;
     }
 	if (G->files.Count > 0 && keyup(Key_R)) {
-		scan_folder(G->files[G->current_file_index].file.path);
+		refresh_folder();
 	}
 	if (G->files.Count > 0 && keyup(Key_Delete)) {
 		send_signal(G->signals.delete_current_image);
@@ -4693,7 +3351,7 @@ static void update_logic() {
             diff = -diff;
         G->position += diff;
     }
-	if (G->files.Count > 0 && (G->files[G->current_file_index].type == TYPE_GIF|| G->files[G->current_file_index].type == TYPE_WEBP_ANIM)) {
+	if (G->loaded && G->anim_frames > 1) {
         int reqindex = G->anim_index;
         if (keypress(Key_Up)) {
             reqindex--;
@@ -4829,7 +3487,7 @@ static void render_histogram() {
 		}
 
 		D3D11_MAPPED_SUBRESOURCE mapped_data;
-		ctx->device_ctx->Map(G->graphics.lines_vertex_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_data);
+		if (FAILED(ctx->device_ctx->Map(G->graphics.lines_vertex_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_data))) return;
 		Vertex* buffer_data = (Vertex*)mapped_data.pData;
 		memcpy(buffer_data, target, sizeof(v2) * 256);
 		ctx->device_ctx->Unmap(G->graphics.lines_vertex_buffer, 0);
@@ -4861,7 +3519,12 @@ static void process_pending_thumb_uploads() {
 		UINT bufferSize = stride * upload.thumb_dim;
 
 		D3D11_BOX dst_box = { start_x, start_y, 0, end_x, end_y, 1 };
-		G->graphics.device_ctx->UpdateSubresource(G->graphics.thumbs.d3d_texture, 0, &dst_box, upload.buffer, stride, bufferSize);
+        if (upload.index < G->files.Count && end_x <= texture_size && end_y <= texture_size &&
+            G->graphics.thumbs.d3d_texture) {
+            G->graphics.device_ctx->UpdateSubresource(G->graphics.thumbs.d3d_texture, 0,
+                                                      &dst_box, upload.buffer, stride, bufferSize);
+            G->files[upload.index].thumb_loaded = true;
+        }
 
 		free(upload.buffer);
 	}
@@ -4877,7 +3540,10 @@ static void render() {
 	if (G->signals.init_step_2 || G->loaded || G->files.Count == 0) {
 		handle_signal(G->signals.init_step_2) {
             DLOG_SIGNAL("HANDLING init_step_2 signal");
-			load_image_post();
+            if (!load_image_post()) {
+                load_failed("Failed to allocate graphics texture");
+                G->signals.update_orientation_step_2 = false;
+            }
 			handle_signal(G->signals.update_orientation_step_2) {
                 DLOG_SIGNAL("HANDLING update_orientation_step_2 signal");
 				if (G->graphics.main_image.orientation % 2 == 1) {
@@ -4889,11 +3555,6 @@ static void render() {
 
 			G->loaded = true;
             DLOG_IMAGE("G->loaded = true, current_file_index=%u, files.Count=%u", G->current_file_index, G->files.Count);
-			if (G->loading_dropped_file) {
-				G->loading_dropped_file = false;
-				free(global_temp_path);
-                DLOG_FILE("Cleared loading_dropped_file flag");
-			}
 		}
 
 		if (G->files.Count > 0 && !G->files[G->current_file_index].failed) { // check if we have a folder open and no failed to load image
@@ -4909,7 +3570,8 @@ static void render() {
 					}
 					time = get_ticks();
 				}
-				unsigned char* texture_data_start = G->anim_buffer + u32(G->anim_index * G->anim_texture.size.x * G->anim_texture.size.y * 4);
+                unsigned char* texture_data_start = G->anim_buffer + size_t(G->anim_index) *
+                    size_t(G->anim_texture.size.x) * size_t(G->anim_texture.size.y) * 4;
 				upload_texture(&G->anim_texture, texture_data_start, G->anim_texture.size.x, G->anim_texture.size.y);
 				target_srv = &G->anim_texture.srv;
 			} else {
