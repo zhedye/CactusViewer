@@ -36,6 +36,7 @@ static Image load_image(const char *path, bool preview)
                 // A settings edit must not race this worker. Apply orientation
                 // on the UI thread when the decoded image is published.
                 im.rotation = jpeg_rotation(&im, p, n);
+                if (im.pixels && !preview) im.exif = cv_read_exif(p, (unsigned)n);
             }
         }
     }
@@ -53,9 +54,8 @@ static Image decode(const char *path) { return load_image(path, false); }
 
 enum
 {
-    TileSize = 72,
-    TileCount = 16,
-    TilePitch = TileSize + 8
+    TileSize = 50,
+    TileCount = 64
 };
 typedef struct
 {
@@ -69,7 +69,7 @@ static void make_tile(Tile *tile, const char *path)
     memset(tile->rgb, 0, sizeof tile->rgb);
     if (!im.pixels)
         return;
-    int side = im.w > im.h ? im.w : im.h;
+    int side = im.w < im.h ? im.w : im.h;
     for (int y = 0; y < TileSize; ++y)
         for (int x = 0; x < TileSize; ++x)
         {
@@ -81,7 +81,7 @@ static void make_tile(Tile *tile, const char *path)
             uint32_t rgb = 0;
             for (int c = 0; c < 3; ++c)
                 rgb = (rgb << 8) + (p[c] * p[3] + 40 * (255 - p[3])) / 255;
-            tile->rgb[y][x] = rgb;
+            tile->rgb[y][x] = 0xff000000u | rgb;
         }
     release(im);
 }
@@ -254,6 +254,7 @@ static uint64_t linux_clock_ms(void)
 
 static void select_image(int i)
 {
+    confirm_delete=false;
     if (!folder.count)
         return;
     if (!loading && picture.pixels && folder.views && app.current_file_index < (unsigned)folder.count)
@@ -312,6 +313,7 @@ static void receive(void)
     if (jobs.tile_ready)
     {
         tiles[jobs.tile.index % TileCount] = jobs.tile;
+        if (controls.viewer) cv_gl_tile(jobs.tile.index % TileCount, jobs.tile.rgb);
         jobs.tile_ready = false;
     }
     if (app.prefs.settings_preview_thumbs)
@@ -322,6 +324,8 @@ static void receive(void)
         picture = jobs.result;
         jobs.result = (Image){0};
         jobs.ready = loading = false;
+        controls.new_image = true;
+        confirm_delete = false;
         turn = app.prefs.settings_exif ? picture.rotation : 0;
         viewer_begin_image(&app, picture.count, picture.delay, linux_clock_ms());
         SavedView saved = folder.views ? folder.views[app.current_file_index] : (SavedView){0};

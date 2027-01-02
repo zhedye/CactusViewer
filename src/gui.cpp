@@ -180,7 +180,7 @@ UI_Block* UI_bar(Axis2 axis) {
 	return bar;
 }
 
-UI_Block* UI_text(UI_Color4 color, UI_Font* font, u32 size, char* text, ...) {
+UI_Block* UI_text(UI_Color4 color, UI_Font* font, u32 size, const char *text, ...) {
 	UI_Context *ctx = G->ui;
 	char string[UI_MAX_STRING_LEN] = {0};
 	va_list args;
@@ -248,7 +248,7 @@ bool UI_mouse_in_block_force(UI_Block* block) {
 	return UI_point_in_rect(block->position, block->position + block->size, UI_get_mouse());
 }
 
-bool UI_button(UI_Button_Style *style, char* name, ...) {
+bool UI_button(UI_Button_Style *style, const char *name, ...) {
 	UI_Context *ctx = G->ui;
 	char formatted_name[UI_MAX_STRING_LEN] = {0};
 	va_list args;
@@ -282,7 +282,7 @@ bool UI_button(UI_Button_Style *style, char* name, ...) {
 //	if (strlen(formatted_name) < 2)
 //		box->style.size[axis_x] = {UI_Size_t::pixels, style->font_size * 2 - box->style.layout.padding.x, 1};
 	inner_block->hash = UI_hash_formatted(ctx, "%s__TEXT__", formatted_name);
-	UI_Color4 color_text;
+	UI_Color4 color_text = style->color_inner.base;
 	if (style->thumb_button) {
 		inner_block->style.misc = thumbnail_slot(style->thumb_index);
 		inner_block->flags |= UI_Block_Flags_thumb | UI_Block_Flags_draw_background | UI_Block_Flags_hit_test;
@@ -293,12 +293,12 @@ bool UI_button(UI_Button_Style *style, char* name, ...) {
 		if (style->thumb_index == G->viewer.current_file_index) {
 			// A delayed or failed thumbnail decode must not hide the open image.
 			// Never borrow the previous image's texture during a file change.
-			const auto& image = G->graphics.main_image.texture;
-			if (inner_block->style.misc < 0 && G->loaded && image.srv) {
-				f32 side = min(image.size.x, image.size.y);
+			v2 preview_size;
+			if (inner_block->style.misc < 0 && G->loaded && ui_preview(&preview_size)) {
+				f32 side = min(preview_size.x, preview_size.y);
 				inner_block->flags |= UI_Block_Flags_draw_image;
 				inner_block->style.texture_handle = UI_THUMB_PREVIEW;
-				inner_block->style.texture_uv = (image.size - v2(side)) * 0.5f;
+				inner_block->style.texture_uv = (preview_size - v2(side)) * 0.5f;
 				inner_block->style.texture_src_size = v2(side);
 			}
 			// Follow the actual tile, including while scrolling or waiting for pixels.
@@ -371,7 +371,7 @@ struct UI_Checkbox_Style {
 	f32 border;
 };
 
-bool UI_checkbox(UI_Checkbox_Style *style, bool *data, char* name, ...) {
+bool UI_checkbox(UI_Checkbox_Style *style, bool *data, const char *name, ...) {
 	UI_Context *ctx = G->ui;
 	char formatted_name[UI_MAX_STRING_LEN] = {0};
 	u32 off_mask = 0xFFFFFF00;
@@ -1100,7 +1100,7 @@ void UI_separator(f32 thickness, UI_Color4 color) {
 	separator->flags |= UI_Block_Flags_draw_background;
 }
 
-void UI_tooltip(char* string, u32 time = 30) {
+void UI_tooltip(const char *string, u32 time = 30) {
 	UI_Context *ctx = G->ui;
 	static int timer = 0;
 	static iv2 last_mouse = _iv2(G->keys.Mouse);
@@ -1114,7 +1114,7 @@ void UI_tooltip(char* string, u32 time = 30) {
 	if (UI_mouse_in_block(prv)) {
 		if (last_mouse != _iv2(G->keys.Mouse)) {
 			timer = 0;
-			G->force_loop_frames += time;
+			G->force_loop_frames = max(G->force_loop_frames, (int)time);
 		}
 		last_mouse = _iv2(G->keys.Mouse);
 		timer++;
@@ -1167,7 +1167,7 @@ struct UI_Combo_Return {
 	UI_Block* bounding_box;
 };
 
-UI_Combo_Return UI_combo(UI_Combo_Style* style, char* label,  i32 *index, char**items, u32 item_count) {
+UI_Combo_Return UI_combo(UI_Combo_Style* style, const char *label,  i32 *index, const char *const *items, u32 item_count) {
 	UI_Context *ctx = G->ui;
 	UI_Block *box = UI_push_block(ctx);
 	//UI_Block* arrow = 0;
@@ -1505,7 +1505,7 @@ bool UI_edit_paint_panel(UI_Image_Edit_Style *style) {
 
 		//~ Paint section
 		UI_text(style->color_text, G->ui_font, style->button_style.font_size, "Paint:");
-		UI_set_disabled_defer(!G->loaded || !G->graphics.paint_canvas_uav) {
+		UI_set_disabled_defer(!G->loaded || !ui_has_paint()) {
 			UI_push_parent_defer(ctx, UI_bar(axis_x)) {
 				UI_get_current_parent(ctx)->style.layout.spacing = v2(10);
 
@@ -1551,9 +1551,8 @@ bool UI_edit_paint_panel(UI_Image_Edit_Style *style) {
 						clear_style.color_bg.active = theme->pos_btn_2;
 						clear_style.size = v2(45, 25);
                         UI_spacer_hor(5);
-						if (UI_button(&clear_style, "Clear") && G->graphics.paint_canvas_uav) {
-							const float c[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-							G->graphics.device_ctx->ClearUnorderedAccessViewFloat(G->graphics.paint_canvas_uav, c);
+						if (UI_button(&clear_style, "Clear") && ui_has_paint()) {
+							ui_clear_paint();
 						}
 						UI_tooltip("Clear paint canvas");
 					}
@@ -1583,7 +1582,7 @@ bool UI_edit_paint_panel(UI_Image_Edit_Style *style) {
 }
 
 // Simple button to toggle the edit/paint panel
-void UI_image_edit_button(UI_Button_Style *style, char* label) {
+void UI_image_edit_button(UI_Button_Style *style, const char *label) {
 	if (UI_button(style, label)) {
 		G->edit_panel_visible = !G->edit_panel_visible;
 		G->force_loop_frames += 2;
@@ -1594,7 +1593,7 @@ void UI_image_edit_button(UI_Button_Style *style, char* label) {
 static void refresh_folder();
 static void shuffle_folder();
 
-bool UI_files_reload_menu(UI_Button_Style *button_style, UI_Button_Style *button_style_inside, char* label) {
+bool UI_files_reload_menu(UI_Button_Style *button_style, UI_Button_Style *button_style_inside, const char *label) {
 	UI_Context *ctx = G->ui;
 	UI_Popup_Data *metadata = 0;
 	iv2 mouse = _iv2(UI_get_mouse());
@@ -1677,7 +1676,7 @@ struct UI_Histogram_Data {
 	bool open;
 };
 
-bool UI_histogram(UI_Histogram_Style *style, char* label) {
+bool UI_histogram(UI_Histogram_Style *style, const char *label) {
 	UI_Context *ctx = G->ui;
 	UI_Histogram_Data *metadata = 0;
 	iv2 mouse = _iv2(UI_get_mouse());

@@ -2,7 +2,7 @@ static CvCanvas canvas;
 static bool overlay_dirty;
 static XImage *surface;
 static Atom close_atom, uri, drop_property;
-static int channels = 7;
+static int channels = 15;
 
 // Match the Windows shader: background alpha mixes the solid color over each tile.
 static uint32_t backdrop(const float *tile)
@@ -41,34 +41,20 @@ static void resize(int w, int h)
     app.dirty = true;
 }
 
-// Reserve space for persistent controls, not for transient popups.
-static int view_top(void)
-{
-    return height > CvToolbarHeight ? cv_toolbar_height(&controls, &app.prefs) : 0;
-}
-
-static int view_bottom(void)
-{
-    return app.prefs.settings_preview_thumbs && folder.count && height > CvToolbarHeight + TilePitch + 16
-        ? height - TilePitch - 16 : height;
-}
-
-static double view_center(void) { return (view_top() + view_bottom()) * .5; }
-
 static void reset_view(int mode)
 {
     fit = mode;
     pan_x = pan_y = 0;
-    zoom = viewer_scale(mode, width, view_bottom() - view_top(), (turn & 1) ? picture.h : picture.w,
+    zoom = viewer_scale(mode, width, height, (turn & 1) ? picture.h : picture.w,
                         (turn & 1) ? picture.w : picture.h);
     app.dirty = true;
 }
 
 static void magnify(double factor, double x, double y)
 {
-    double z = fmin(256, fmax(0.0001, zoom * factor));
+    double z = fmin(500, fmax(0.0001, zoom * factor));
     pan_x += (x - width * .5 - pan_x) * (1 - z / zoom);
-    pan_y += (y - view_center() - pan_y) * (1 - z / zoom);
+    pan_y += (y - height * .5 - pan_y) * (1 - z / zoom);
     zoom = z;
     fit = 0;
     app.dirty = true;
@@ -77,7 +63,7 @@ static void magnify(double factor, double x, double y)
 static bool coordinates(int x, int y, double *u, double *v)
 {
     double a = (x + .5 - width * .5 - pan_x) / zoom;
-    double b = (y + .5 - view_center() - pan_y) / zoom;
+    double b = (y + .5 - height * .5 - pan_y) / zoom;
     if (turn & 1)
     {
         double t = a;
@@ -96,12 +82,12 @@ static bool coordinates(int x, int y, double *u, double *v)
 
 static u8 *pixel(int x, int y)
 {
-    return picture.pixels + 4 * (((size_t)app.anim_index * picture.h + y) * picture.w + x);
+    return (processed ? processed : current_frame()) + 4 * ((size_t)y * picture.w + x);
 }
 
 static uint32_t sample_color(double u, double v, uint32_t bg)
 {
-    if (app.prefs.pixel_grid && zoom >= 8 && ((u - (int)u) * zoom < 1 || (v - (int)v) * zoom < 1))
+    if (app.prefs.nearest_filtering && app.prefs.pixel_grid && zoom >= 8 && ((u - (int)u) * zoom < 1 || (v - (int)v) * zoom < 1))
         return 0x505050;
     const u8 *p = pixel((int)u, (int)v);
     uint32_t rgb = 0;
@@ -111,7 +97,8 @@ static uint32_t sample_color(double u, double v, uint32_t bg)
         {
             int c = (channels & (1 << i)) ? p[i] : 0;
             int base = (bg >> (16 - i * 8)) & 255;
-            rgb = (rgb << 8) + (c * p[3] + base * (255 - p[3]) + 127) / 255;
+            int alpha = (channels & 8) ? p[3] : 255;
+            rgb = (rgb << 8) + (c * alpha + base * (255 - alpha) + 127) / 255;
         }
     }
     else
@@ -127,7 +114,7 @@ static uint32_t sample_color(double u, double v, uint32_t bg)
         float base = 1;
         for (int i = 0; i < 4; i++)
         {
-            weights[i] *= q[i][3] / 255.f;
+            if (channels & 8) weights[i] *= q[i][3] / 255.f;
             base -= weights[i];
         }
         for (int i = 0; i < 3; i++)
@@ -150,104 +137,29 @@ static void label(int x, int y, const char *s)
     canvas.text(&canvas,cv_rect(x+10,y,w-20,24),0xf0f4edff,13,-1,s);
 }
 
-static int gallery_hit(int x, int y)
+static int thumbnail_slot(int i)
 {
-    if (!app.prefs.settings_preview_thumbs || height < TilePitch + 16 || y < height - TilePitch - 16 || y >= height - 16)
-        return -1;
-    int n = width / TilePitch;
-    if (n > TileCount)
-        n = TileCount;
-    if (n > folder.count)
-        n = folder.count;
-    int start = (int)app.current_file_index - n / 2;
-    if (start + n > folder.count)
-        start = folder.count - n;
-    if (start < 0)
-        start = 0;
-    x -= (width - n * TilePitch) / 2;
-    return x < 0 || x >= n * TilePitch ? -1 : start + x / TilePitch;
+    if (loading || i<0 || i>=folder.count) return -1;
+    int slot = i % TileCount;
+    if (tiles[slot].index == i) return slot;
+    pthread_mutex_lock(&jobs.lock);
+    if (!jobs.tile_busy && !jobs.tile_ready)
+    {
+        jobs.preview = strdup(folder.paths[i]);
+        jobs.preview_index = i;
+        jobs.tile_busy = jobs.preview != NULL;
+        pthread_cond_signal(&jobs.wake);
+    }
+    pthread_mutex_unlock(&jobs.lock);
+    return -1;
 }
 
-static void draw_gallery(void)
-{
-    int top = height - TilePitch - 16;
-    if (!app.prefs.settings_preview_thumbs || top < 0 || loading)
-        return;
-    for (int x = 0; x < width; ++x)
-    {
-        int i = gallery_hit(x, top);
-        if (i < 0)
-            continue;
-        Tile *t = &tiles[i % TileCount];
-        if (t->index != i)
-        {
-            pthread_mutex_lock(&jobs.lock);
-            if (!jobs.tile_busy && !jobs.tile_ready)
-            {
-                jobs.preview = strdup(folder.paths[i]);
-                jobs.preview_index = i;
-                jobs.tile_busy = jobs.preview != NULL;
-                pthread_cond_signal(&jobs.wake);
-            }
-            pthread_mutex_unlock(&jobs.lock);
-        }
-        for (int y = 0; y < TilePitch; ++y)
-        {
-            uint32_t *row = (uint32_t *)(surface->data + (top + y) * surface->bytes_per_line) + x;
-            for (int j = 0; j < TilePitch; ++j)
-                row[j] = i == (int)app.current_file_index ? 0x7cf7aa : 0x222629;
-            if (t->index == i && y >= 4 && y < TileSize + 4)
-                memcpy(row + 4, t->rgb[y - 4], sizeof t->rgb[0]);
-        }
-        x += TilePitch - 1;
-    }
-}
-
-static void draw_metadata(void)
-{
-    char line[256];
-    snprintf(line, sizeof line, "%dx%d   %d/%d   %d ms   %s %s %s", picture.w, picture.h, app.anim_index + 1,
-             picture.count, picture.delay ? picture.delay[app.anim_index] : 0, picture.make, picture.model,
-             picture.date);
-    label(12, 56, line);
-    if (!app.prefs.settings_calculate_histograms) return;
-    static unsigned bins[3][256], peak;
-    if (app.dirty)
-    {
-        memset(bins, 0, sizeof bins);
-        peak = 1;
-        const u8 *p = pixel(0, 0);
-        for (size_t i = 0; i < (size_t)picture.w * picture.h; ++i, p += 4)
-            for (int c = 0; c < 3; ++c)
-            {
-                unsigned h = ++bins[c][p[c]];
-                if (h > peak) peak = h;
-            }
-    }
-    canvas.box(&canvas,cv_rect(12,80,276,96),0x101416ee,4);
-    const unsigned colors[] = {0xff6961bb, 0x7cf7aabb, 0x68afffbb};
-    for (int c = 0; c < 3; ++c)
-    {
-        for (int i = 0; i < 256; ++i)
-        {
-            int h = (int)(76 * sqrt((double)bins[c][i] / peak));
-            canvas.box(&canvas,cv_rect(22+i,166-h,1,h),colors[c],0);
-        }
-    }
-}
-
-static void scrub(int x)
-{
-    if (picture.count > 1 && !loading)
-    {
-        app.anim_play = false;
-        int i = (int)((int64_t)x * picture.count / width);
-        viewer_seek(&app, i, linux_clock_ms());
-    }
-}
+static const ViewerPlatform linux_platform;
+static void ui_dispatch(UiAction action);
 
 static void draw_image(void)
 {
+    prepare_edits();
     char title[1024];
     const char *name = folder.count ? strrchr(folder.paths[app.current_file_index], '/') + 1 : "";
     snprintf(title, sizeof title, "CactusViewer  %s  [%d/%d]  %dx%d  %.1f%%  %s", name,
@@ -271,68 +183,94 @@ static void draw_image(void)
             {
                 uint32_t bg = tiles_rgb[((x >> 4) ^ (y >> 4)) & 1];
                 row[x] = sample_color(u, v, bg);
+                if (controls.crop && !controls.new_image) {
+                    int ix = (turn & 1) ? (int)v : (int)u;
+                    int iy = (turn & 1) ? (int)u : (int)v;
+                    if (turn == 1 || turn == 2) ix = oriented_w()-1-ix;
+                    if (turn >= 2) iy = oriented_h()-1-iy;
+                    if (ix < controls.crop_x || ix >= controls.crop_x+controls.crop_w ||
+                        iy < controls.crop_y || iy >= controls.crop_y+controls.crop_h)
+                        row[x] = (row[x]>>2) & 0x3f3f3f;
+                }
             }
         }
     }
-    draw_gallery();
+
 }
 
 static void draw(void)
 {
     if (app.dirty) draw_image();
     canvas = cv_gl_begin(width,height,mouse_x,mouse_y,app.dirty ? surface->data : NULL,surface->bytes_per_line);
-    if (loading)
-        label(12, 56, "Loading...");
-    else if (!picture.pixels)
-        label(12, 56,
-              folder.count ? "Cannot decode image. Left / Right to continue."
-                           : "Drop a file or folder here. H for help.");
-    if (app.exif_data_visible && picture.pixels && !loading)
-        draw_metadata();
-    if (picture.count > 1 && !loading && ((!app.anim_play) || app.exif_data_visible))
-    {
-        canvas.box(&canvas,cv_rect(0,height-12,width,12),0x222629ff,0);
-        int elapsed = (int64_t)width * (app.anim_index + 1) / picture.count;
-        canvas.box(&canvas,cv_rect(0,height-12,elapsed,12),0x7cf7aaff,0);
+    controls.viewer = &app;
+    controls.os = &linux_platform;
+    controls.thumbnail = thumbnail_slot;
+    controls.count = folder.count;
+    controls.w = picture.w; controls.h = picture.h;
+    controls.turn = turn; controls.zoom = zoom;
+    controls.channels = channels;
+    controls.modal = entering_path || confirm_delete;
+    controls.loading = loading;
+    controls.inspect = inspect;
+    controls.pixels = picture.pixels;
+    controls.make = picture.make;
+    controls.model = picture.model;
+    controls.date = picture.date;
+    controls.exif = app.prefs.settings_exif ? picture.exif : NULL;
+    controls.x = mouse_x; controls.y = mouse_y;
+    if (controls.crop && !controls.new_image && picture.pixels) {
+        int x=round(width*.5+pan_x+(controls.crop_x-oriented_w()*.5)*zoom);
+        int y=round(height*.5+pan_y+(controls.crop_y-oriented_h()*.5)*zoom);
+        int w=round(controls.crop_w*zoom), h=round(controls.crop_h*zoom);
+        canvas.box(&canvas,cv_rect(x,y,w,1),0xffffffff,0);
+        canvas.box(&canvas,cv_rect(x,y+h,w,1),0xffffffff,0);
+        canvas.box(&canvas,cv_rect(x,y,1,h),0xffffffff,0);
+        canvas.box(&canvas,cv_rect(x+w,y,1,h),0xffffffff,0);
     }
+    if (coordinates(mouse_x,mouse_y,&controls.pixel_x,&controls.pixel_y) && picture.pixels)
+        memcpy(controls.rgba,pixel((int)controls.pixel_x,(int)controls.pixel_y),4);
+    else memset(controls.rgba,0,4);
+    ViewerPreferences before = app.prefs;
+    UiEdits edits = controls.edits;
+    bool crop = controls.crop;
+    app.dirty = false;
+    cv_ui_frame(&controls);
     if (help)
     {
         const char *lines[] = {"Left / Right   Previous / next     Home / End   First / last",
                                "Wheel or +/-   Zoom     Drag   Pan     [ / ]   Rotate",
                                "0   Fit     1   Actual size     2 / 3   Fit width / height",
-                               "F   Nearest     G   Grid     I   Inspect     C   Checker",
+                               "F   Nearest     G   Grid     I   Inspect     C   Crop",
                                "4 / 5 / 6   Toggle red / green / blue     R   Reload",
-                               "A   Autoplay     Space   Pause / play     , / .   Step frames",
-                               "M   Metadata / RGB histogram     T   Thumbnail strip",
-                               "Drag timeline to seek when paused or showing metadata",
-                               "O   Open path     S   Settings     F10   Toolbar",
-                               "F11   Fullscreen     H   Help     Esc   Dismiss     Q   Quit"};
+                               "Space   Pause / play     , / .   Step frames",
+                               "M   Metadata     T   Thumbnails     Tab   Edit     B   Paint",
+                               "WASD   Pan     Q / E   Zoom     Ctrl+C   Copy",
+                               "O   Open     Ctrl+S   Save as     Ctrl+,   Config",
+                               "F11   Fullscreen     H   Help     Esc   Dismiss or quit"};
         for (size_t i = 0; i < sizeof lines / sizeof lines[0]; i++)
             label(12, 84 + 24 * i, lines[i]);
     }
-    double u, v;
-    if (inspect && picture.pixels && coordinates(mouse_x, mouse_y, &u, &v))
-    {
-        u8 *p = pixel(u, v);
-        char info[128];
-        snprintf(info, sizeof info, "%d, %d   #%02X%02X%02X   Alpha %d   Frame %d/%d", (int)u, (int)v,
-                 p[0], p[1], p[2], p[3], app.anim_index + 1, picture.count);
-        label(12, height - 35, info);
-    }
-    CvInput in = {width,height,mouse_x,mouse_y,false,false,false,0};
-    cv_ui(&controls,&app,&canvas,in,folder.count,zoom,false);
     if (entering_path) {
         int w = width < 580 ? width-20 : 560, x = (width-w)/2;
         canvas.box(&canvas,cv_rect(x,56,w,112),0x19231fff,10);
-        canvas.text(&canvas,cv_rect(x+16,62,w-32,31),0x99e2afff,16,-1,"Open file or folder");
+        canvas.text(&canvas,cv_rect(x+16,62,w-32,31),0x99e2afff,16,-1,
+                    saving_path ? "Save as   (.png, .jpg, .bmp, .tga)" : "Open file or folder");
         canvas.box(&canvas,cv_rect(x+14,96,w-28,30),0x101416ff,5);
         size_t n = strlen(input_path), limit = w > 60 ? (size_t)(w-48)/9 : 0;
         canvas.text(&canvas,cv_rect(x+22,96,w-44,30),0xffffffff,14,-1,
-                    n ? input_path+(n>limit ? n-limit : 0) : "Type a path or drop a file here");
+                    n ? input_path+(n>limit ? n-limit : 0) : "Type a path");
         canvas.text(&canvas,cv_rect(x+16,130,w-32,30),path_error ? 0xff9cacff : 0xa6b9afff,13,-1,
-                    path_error ? "No readable images here. Check the path." : "Enter to open    Esc to cancel");
+                    path_error ? (saving_path ? "Cannot save. Use a new filename." : "No readable images here.") :
+                    (saving_path ? "Enter to save    Esc to cancel" : "Enter to open    Esc to cancel"));
     }
+    if (confirm_delete) label(12,12,"Move this file to Trash?    Enter to confirm    Esc to cancel");
     cv_gl_end();
     glXSwapBuffers(display,window);
-    overlay_dirty = app.dirty = false;
+    overlay_dirty = controls.repaint;
+    app.dirty = app.dirty || channels != controls.channels || memcmp(&before,&app.prefs,sizeof before) ||
+                memcmp(&edits,&controls.edits,sizeof edits) || crop!=controls.crop;
+    channels = controls.channels;
+    controls.press = controls.release = controls.wheel = 0;
+    controls.new_image = false;
+    ui_dispatch(controls.action);
 }

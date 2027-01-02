@@ -9,6 +9,7 @@
 // mapping a window or directing a key to another application.
 static int launch;
 static unsigned gl_frames;
+static const char *capture;
 void __real_glXSwapBuffers(Display *, GLXDrawable);
 void __wrap_glXSwapBuffers(Display *d, GLXDrawable w)
 {
@@ -17,24 +18,23 @@ void __wrap_glXSwapBuffers(Display *d, GLXDrawable w)
         printf("OpenGL: %s (%s)\n", glGetString(GL_VERSION), glGetString(GL_RENDERER));
         unsigned char pixel[4];
         glReadBuffer(GL_BACK);
-        glReadPixels(2,height-4,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
-        assert(pixel[0] == 0x19 && pixel[1] == 0x23 && pixel[2] == 0x1f);
         glReadPixels(25,height-56,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
         assert(pixel[0] == 255 && pixel[1] == 0 && pixel[2] == 0);
     }
-    if (controls.panel == PanelSettings && getenv("CV_TEST_CAPTURE")) {
+    if (capture && getenv("CV_TEST_CAPTURE")) {
         size_t bytes = (size_t)width*height*3;
         unsigned char *rgb = malloc(bytes);
         assert(rgb);
         glPixelStorei(GL_PACK_ALIGNMENT,1);
         glReadPixels(0,0,width,height,GL_RGB,GL_UNSIGNED_BYTE,rgb);
-        FILE *file = fopen("bin/ui-test.ppm","wb");
+        FILE *file = fopen(capture,"wb");
         assert(file);
         fprintf(file,"P6\n%d %d\n255\n",width,height);
         for (int y=height-1;y>=0;--y)
             assert(fwrite(rgb+(size_t)y*width*3,3,width,file)==(size_t)width);
         fclose(file);
         free(rgb);
+        capture=NULL;
     }
     ++gl_frames;
     __real_glXSwapBuffers(d,w);
@@ -45,9 +45,9 @@ int __wrap_XMapWindow(Display *d, Window w)
     {
         assert(app.prefs.nearest_filtering && app.prefs.pixel_grid && app.exif_data_visible);
         assert(!app.prefs.checkerboard && !app.prefs.settings_autoplayGIFs);
-        assert(app.prefs.settings_preview_thumbs && app.prefs.settings_resetzoom == 2);
+        assert(!app.prefs.settings_preview_thumbs && app.prefs.settings_resetzoom == 2);
     }
-    const char *keys = launch == 1 ? "fgmcat2q" : "q";
+    const char *keys = launch == 1 ? "fgmkpt2!" : "!";
     for (size_t i = strlen(keys); i; --i)
     {
         XEvent event = {0};
@@ -55,6 +55,7 @@ int __wrap_XMapWindow(Display *d, Window w)
         event.xkey.window = w;
         event.xkey.display = d;
         event.xkey.keycode = XKeysymToKeycode(d, keys[i - 1]);
+        if (keys[i-1]=='!') { event.type=ClientMessage; event.xclient.message_type=atom("WM_PROTOCOLS"); event.xclient.data.l[0]=close_atom; }
         XPutBackEvent(d, &event);
     }
     return 0;
@@ -151,62 +152,103 @@ static void pointer_event(int type, int x, int y, unsigned button)
     else event.xbutton.button = button;
     XPutBackEvent(display,&event);
     assert(linux_pump());
+    linux_present();
 }
 
 static void click(int x, int y)
 {
+    pointer_event(MotionNotify,x,y,0);
     pointer_event(ButtonPress,x,y,1);
     pointer_event(ButtonRelease,x,y,1);
 }
 
-static void test_controls(void)
+static void test_controls(const char *root)
 {
-    XResizeWindow(display,window,960,540);
-    XSync(display,False);
-    resize(960,540);
-    help = false;
-    app.exif_data_visible = false;
-    click(920,20);
-    assert(controls.panel==PanelSettings);
+    assert(zoom == (double)width/picture.w);
+    assert(!cv_ui_hit(500,15));
+    pointer_event(MotionNotify,500,900,0);
     draw();
-    assert(zoom == (double)(height-CvToolbarHeight-TilePitch-16)/picture.h);
-    pointer_event(MotionNotify,720,178,0);
-    assert(overlay_dirty && !app.dirty);
-    linux_present();
-    assert(!overlay_dirty && !app.dirty);
-    pointer_event(ButtonPress,730,350,2);
-    pointer_event(MotionNotify,110,450,Button2Mask);
-    pointer_event(ButtonRelease,110,450,2);
-    assert(!pan_x && !pan_y);
-    click(720,178);
+    assert(cv_ui_hit(500,900));
+    for (int i=0;i<4;i++) {
+        struct pollfd p = {jobs.fd, POLLIN, 0};
+        assert(poll(&p, 1, 5000)>0);
+        receive();
+        draw();
+    }
+    assert(tiles[0].index==0);
+    click(350,890);
+    assert(app.current_file_index==0);
+    wait_for_picture();
+    assert(picture.w==73 && picture.h==55);
+    draw();
+    for (int i=0;i<22;i++) draw();
+    capture="bin/ui-test.ppm";
+    draw();
+    click(402,850);
+    assert(zoom==1 && !pan_x && !pan_y);
+    click(402,780);
+    assert(fit==CV_Contain && zoom==(double)width/picture.w);
+    click(635,800);
     assert(app.prefs.nearest_filtering);
-    click(720,178);
+    click(635,800);
     assert(!app.prefs.nearest_filtering);
-    double before = zoom;
-    pointer_event(ButtonPress,730,350,1);
-    pointer_event(MotionNotify,950,450,Button1Mask);
-    pointer_event(ButtonRelease,950,450,1);
-    assert(!controls.active && app.prefs.zoom_factor==4 && zoom==before && pan_x==0 && pan_y==0);
-    app.prefs.zoom_factor=1.25f;
-    assert(key(XK_Escape) && !controls.panel);
-    key(XK_F10);
-    assert(controls.hidden && zoom > before);
-    key(XK_F10);
-    assert(!controls.hidden && zoom == before);
-    click(80,23);
-    assert(controls.panel==PanelView);
-    click(105,103);
-    assert(!controls.panel && zoom==1);
-    click(30,20);
-    click(42,65);
-    assert(entering_path && !controls.panel);
-    XKeyEvent cancel = {0};
-    cancel.display = display;
-    cancel.keycode = XKeysymToKeycode(display,XK_Escape);
+    click(702,847);
+    assert(controls.config);
+    draw();
+    capture="bin/ui-config.ppm";
+    draw();
+    click(267,592);
+    assert(!app.prefs.settings_autoplayGIFs);
+    click(267,592);
+    assert(app.prefs.settings_autoplayGIFs);
+    assert(key(XK_Escape) && !controls.config);
+    draw();
+    click(294,782);
+    draw();
+    assert(controls.edit);
+    capture="bin/ui-edit.ppm";
+    draw();
+    key(XK_Tab);
+    key(XK_c);
+    pointer_event(ButtonPress,999,852,1);
+    pointer_event(MotionNotify,600,500,Button1Mask);
+    pointer_event(ButtonRelease,600,500,1);
+    assert(controls.crop && controls.crop_w>1 && controls.crop_w<picture.w);
+    char path[256];
+    snprintf(path,sizeof path,"%s/crop.png",root);
+    assert(export_frame(path) && !export_frame(path));
+    Image output=decode(path);
+    assert(output.pixels && output.w==controls.crop_w && output.h==controls.crop_h);
+    release(output);
+    assert(!unlink(path));
+    key(XK_c);
+    key(XK_0);
+    key(XK_b);
+    click(500,475);
+    assert(paint && processed && pixel(36,27)[0]>240 && pixel(36,27)[1]<10);
+    ui_dispatch(UiClear);
+    key(XK_b);
+    draw();
+    assert(!paint && !processed && pixel(36,27)[1]>180);
+    click(300,847);
+    assert(entering_path && saving_path);
+    XKeyEvent cancel={0};
+    cancel.display=display;
+    cancel.keycode=XKeysymToKeycode(display,XK_Escape);
     path_key(&cancel);
     assert(!entering_path);
-    key(XK_0);
-    puts("Shared UI through X11: settings, sliders, capture, Escape, open and actual size OK");
+    draw();
+    click(650,847);
+    assert(entering_path && !saving_path);
+    path_key(&cancel);
+    draw();
+    click(560,850);
+    assert(confirm_delete);
+    key(XK_Escape);
+    assert(!confirm_delete);
+    pointer_event(MotionNotify,500,300,0);
+    assert(!cv_ui_hit(500,900));
+    puts("Bottom controls, thumbnails, config, edit, crop/export, paint and dialog cancellation OK");
 }
 
 static void test_heif(void)
@@ -276,19 +318,15 @@ int main(void)
     assert(open_path("tests/fixtures/sequence.avif"));
     wait_for_picture();
     assert(picture.count == 2 && app.anim_index == 0);
-    key(XK_a);
+    key(XK_p);
     assert(!app.anim_play && !app.prefs.settings_autoplayGIFs);
-    key(XK_a);
+    key(XK_p);
     assert(app.anim_play && app.prefs.settings_autoplayGIFs);
     key(XK_space);
     assert(!app.anim_play);
     key(XK_period);
     assert(app.anim_index == 1 && pixel(0, 0)[2] > 200);
     key(XK_comma);
-    assert(app.anim_index == 0);
-    scrub(width - 1);
-    assert(app.anim_index == 1 && !app.anim_play);
-    scrub(0);
     assert(app.anim_index == 0);
     key(XK_space);
     assert(app.anim_play);
@@ -341,24 +379,13 @@ int main(void)
         draw();
         assert(open_path("tests/fixtures/sequence.avif"));
         wait_for_picture();
-        XResizeWindow(display,window,400,250);
+        XResizeWindow(display,window,1000,950);
         XSync(display,False);
-        resize(400, 250);
-        key(XK_t);
+        resize(1000,950);
+        assert(app.prefs.settings_preview_thumbs);
+        help=false; app.exif_data_visible=false;
         draw();
-        for (int i = 0; i < 4; ++i)
-        {
-            struct pollfd p = {jobs.fd, POLLIN, 0};
-            assert(poll(&p, 1, 5000) > 0);
-            receive();
-            draw();
-        }
-        assert(gallery_hit(80, 200) == 0 && tiles[0].index == 0);
-        select_image(gallery_hit(80, 200));
-        wait_for_picture();
-        assert(picture.w == 73 && picture.h == 55);
-        draw();
-        test_controls();
+        test_controls(root);
         XEvent input = {0};
         input.xkey.type = KeyPress;
         input.xkey.window = window;
@@ -369,6 +396,7 @@ int main(void)
         viewer_run(&app, &linux_platform, &smoke);
         assert(app.prefs.nearest_filtering);
         XSync(display, False);
+        clear_edits();
         XDestroyImage(surface);
         assert(gl_frames >= 7 && glGetError() == GL_NO_ERROR);
         destroy_gl_window();

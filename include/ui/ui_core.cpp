@@ -238,7 +238,7 @@ UI_Block *UI_get_current_parent(UI_Context *ctx) {
 //////////////////////////////////////////////
 
 
-u32 UI_hash_djb2(UI_Context* ctx, char *str, u32 hash = 5381) {
+u32 UI_hash_djb2(UI_Context* ctx, const char *str, u32 hash = 5381) {
     int c = *str;
 	u32 count = 0;
 	if (ctx->hashes.count > 0)
@@ -1110,13 +1110,8 @@ void UI_apply_layout(UI_Context *ctx) {
 //	}
 }
 
-void UI_end_frame(UI_Context *ctx) {
-    UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
-    UI_assert(ctx->initialized && "UI context wasn't initialized!");
-    UI_apply_layout(ctx);
-    //ctx->parents.pop_back();
+static void UI_hit_test(UI_Context *ctx, StableDynarray<UI_Block> *buffer) {
 	ctx->blocks_hit_test.reset_count();
-	auto buffer = UI_get_current_frame_buffer(ctx);
 	for (int i = 0; i < buffer->count; i++) {
 		UI_Block* block = &buffer->data[i];
 		if (block->hash == 0) continue;
@@ -1140,7 +1135,13 @@ void UI_end_frame(UI_Context *ctx) {
 		}
 	}
 	ctx->hit_test_result = foremost;
+}
 
+void UI_end_frame(UI_Context *ctx) {
+    UI_assert(ctx != nullptr && "UI context *ctx is a null pointer!");
+    UI_assert(ctx->initialized && "UI context wasn't initialized!");
+    UI_apply_layout(ctx);
+    UI_hit_test(ctx, UI_get_current_frame_buffer(ctx));
 
     UI_assert(ctx->parents.count == 0 && "UI parent stack must be empty at the end of the frame!");
     UI_assert(ctx->hashes.count == 0 && "UI ID stack must be empty at the end of the frame!");

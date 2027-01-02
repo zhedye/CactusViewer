@@ -4,8 +4,6 @@ pushd "%~dp0.."
 if not exist bin\review mkdir bin\review
 cl /nologo /TP /std:c++14 /utf-8 /EHsc %* tests\viewer.c /Fo:bin\review\viewer.obj /Fe:bin\review\viewer.exe || exit /b 1
 bin\review\viewer.exe || exit /b 1
-cl /nologo /TP /std:c++14 /utf-8 /EHsc %* tests\ui.c /Fo:bin\review\ui.obj /Fe:bin\review\ui.exe || exit /b 1
-bin\review\ui.exe || exit /b 1
 cl /nologo /TP /std:c++14 /utf-8 /EHsc %* tests\preferences.c /Fo:bin\review\preferences.obj /Fe:bin\review\preferences.exe || exit /b 1
 bin\review\preferences.exe || exit /b 1
 cl /nologo /c /std:c11 /utf-8 /O2 /Z7 /MT %* /DHEIC_HAVE_DAV1D /Iinclude include\heic\heic.c /Fo:bin\review\heic.obj || exit /b 1

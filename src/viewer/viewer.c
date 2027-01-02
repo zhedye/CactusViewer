@@ -2,7 +2,7 @@
 #include "viewer.h"
 #include <string.h>
 
-static ViewerState viewer_defaults(bool wrap, bool thumbnails)
+static inline ViewerState viewer_defaults(bool wrap, bool thumbnails)
 {
     ViewerState v;
     memset(&v, 0, sizeof v);
@@ -13,7 +13,7 @@ static ViewerState viewer_defaults(bool wrap, bool thumbnails)
 }
 
 // JSON uses the original Windows combo indices, not the ViewerFit values.
-static ViewerFit viewer_open_fit(const ViewerPreferences *p, bool has_saved_zoom)
+static inline ViewerFit viewer_open_fit(const ViewerPreferences *p, bool has_saved_zoom)
 {
     switch (p->settings_resetzoom)
     {
@@ -27,7 +27,7 @@ static ViewerFit viewer_open_fit(const ViewerPreferences *p, bool has_saved_zoom
     }
 }
 
-static double viewer_scale(int mode, int width, int height, int image_w, int image_h)
+static inline double viewer_scale(int mode, int width, int height, int image_w, int image_h)
 {
     if (width <= 0 || height <= 0 || image_w <= 0 || image_h <= 0)
         return 1;
@@ -47,7 +47,7 @@ static void viewer_seek(ViewerState *v, int frame, uint64_t now)
     v->dirty = true;
 }
 
-static void viewer_begin_image(ViewerState *v, int frames, int *delays, uint64_t now)
+static inline void viewer_begin_image(ViewerState *v, int frames, int *delays, uint64_t now)
 {
     v->anim_frames = frames;
     v->anim_frame_delays = delays;
@@ -121,7 +121,7 @@ static int viewer_wait_ms(const ViewerState *v, uint64_t now)
     return elapsed >= (uint64_t)delay ? 0 : delay - (int)elapsed;
 }
 
-static void viewer_run(ViewerState *v, const ViewerPlatform *os, const ViewerLoop *loop)
+static inline void viewer_run(ViewerState *v, const ViewerPlatform *os, const ViewerLoop *loop)
 {
     while (loop->pump())
     {

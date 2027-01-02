@@ -130,7 +130,7 @@ static void test_ui_growth() {
     UI_Vertex vertex = {};
     vertex.texture_id = -1;
     ctx->vertices.resize(25001, vertex);
-    UI_render(ctx);
+    UI_d3d11_render(ctx);
     CHECK(backend->vertex_capacity >= 25001);
     D3D11_BUFFER_DESC desc = {};
     backend->vertex_buffer->GetDesc(&desc);
@@ -139,17 +139,6 @@ static void test_ui_growth() {
     backend->vertex_SRV->GetDesc(&view);
     CHECK(view.Buffer.NumElements == backend->vertex_capacity);
     CHECK(!UI_reserve_vertices(backend, UINT_MAX) && backend->vertex_buffer);
-    ctx->vertices.reset_count();
-    UI_begin_frame(ctx, 16);
-    CvCanvas canvas = UI_canvas(ctx, font);
-    ViewerState viewer = viewer_defaults(false, false);
-    CvControls panel = {};
-    panel.panel = PanelSettings;
-    CvInput input = {WW, WH, 0, 0, false, false, false, 0};
-    cv_ui(&panel, &viewer, &canvas, input, 1, 1, true);
-    UI_end_frame(ctx);
-    UI_render(ctx);
-    CHECK(ctx->vertices.count > 100 && ctx->renderer.draw == UI_d3d11_render);
     ctx->vertices.reset_count();
     printf("PASS UTF-8, glyph reuse and GPU readback (CJK font: %s), 25001 UI vertices\n", cjk ? "yes" : "unavailable");
 }

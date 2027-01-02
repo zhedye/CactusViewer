@@ -28,12 +28,14 @@ typedef struct
     int rotation;
     char make[64], model[96], date[32];
     int depth;
+    void *exif;
 } Image;
 
 static void release(Image im)
 {
     free(im.pixels);
     free(im.delay);
+    cv_free_exif(im.exif);
 }
 
 static Image webp(u8 *data, size_t n)

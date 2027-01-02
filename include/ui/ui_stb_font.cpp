@@ -17,7 +17,7 @@ static UI_Font *UI_load_font_memory(UI_Context *ctx, unsigned char *data, size_t
     f.char_count = last - first + 1;
     f.sizes_count = count;
     f.w = 1024;
-    f.h = 512;
+    f.h = 1024;
     f.sizes = (int *)calloc(count, sizeof(int));
     f.true_sizes = (int *)calloc(count, sizeof(int));
     f.char_info = (UI_Font_Glyph_Info *)calloc(count * f.char_count, sizeof *f.char_info);

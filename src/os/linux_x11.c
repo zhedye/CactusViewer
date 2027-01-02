@@ -15,6 +15,7 @@ static void message(Window target, Window subject, Atom type, long a, long b, lo
 
 static void linux_fullscreen(void)
 {
+    controls.fullscreen = !controls.fullscreen;
     message(DefaultRootWindow(display), window, atom("_NET_WM_STATE"), 2,
             atom("_NET_WM_STATE_FULLSCREEN"), 0, 1, 0);
 }
@@ -32,34 +33,43 @@ static void linux_command(ViewerCommand cmd)
 
 static bool key(KeySym k)
 {
-    if (k == XK_Escape && cv_dismiss(&controls)) { app.dirty = true; return true; }
+    if (confirm_delete) {
+        confirm_delete=false;
+        if (k==XK_Return) trash_current();
+        app.dirty=true;
+        return true;
+    }
+    float speed=app.prefs.settings_movementmag*8*(app.prefs.settings_movementinvert?-1:1);
+    if (controls.shift) speed /= 1+app.prefs.settings_shiftslowmag;
     switch (k)
     {
     case XK_Escape:
-        return !app.prefs.settings_esc_to_quit;
+        if (controls.config) controls.config=false;
+        else if (app.exif_data_visible) app.exif_data_visible=false;
+        else if (controls.edit) controls.edit=false;
+        else if (controls.crop) controls.crop=false;
+        else if (controls.fullscreen) linux_fullscreen();
+        else return !app.prefs.settings_esc_to_quit;
+        break;
     case XK_q:
-        return false;
+        if (controls.ctrl) return false;
+        magnify(1.05,width*.5,height*.5); break;
+    case XK_e: magnify(1/1.05,width*.5,height*.5); break;
+    case XK_w: pan_y-=speed; fit=0; break;
+    case XK_s: if (controls.ctrl) ui_dispatch(UiSave); else { pan_y+=speed; fit=0; } break;
+    case XK_d: pan_x+=speed; fit=0; break;
+    case XK_Tab: if (picture.pixels) controls.edit=!controls.edit; break;
+    case XK_b: controls.paint=!controls.paint; break;
+    case XK_Delete: ui_dispatch(UiDelete); break;
+    case XK_Up: linux_command(CV_FrameBack); break;
+    case XK_Down: linux_command(CV_FrameForward); break;
     case XK_Left: case XK_Page_Up: linux_command(CV_Previous); break;
     case XK_Right: case XK_Page_Down: linux_command(CV_Next); break;
     case XK_Home: linux_command(CV_First); break;
     case XK_End: linux_command(CV_Last); break;
     case XK_r: linux_command(CV_Reload); break;
     case XK_F11: linux_command(CV_Fullscreen); break;
-    case XK_F10:
-        cv_dismiss(&controls);
-        controls.hidden = !controls.hidden;
-        if (fit) reset_view(fit);
-        break;
-    case XK_o:
-        cv_dismiss(&controls);
-        entering_path = true;
-        path_error = false;
-        input_path[0] = 0;
-        break;
-    case XK_s:
-        controls.panel = controls.panel == PanelSettings ? PanelClosed : PanelSettings;
-        controls.active = controls.scroll = 0;
-        break;
+    case XK_o: ui_dispatch(UiOpen); break;
     case XK_h:
         help = !help;
         break;
@@ -80,9 +90,14 @@ static bool key(KeySym k)
         linux_command(CV_Grid);
         break;
     case XK_c:
+        if (controls.ctrl) ui_dispatch(UiCopy);
+        else if (picture.pixels) controls.crop=!controls.crop;
+        break;
+    case XK_k:
         app.prefs.checkerboard = !app.prefs.checkerboard;
         break;
-    case XK_a:
+    case XK_a: pan_x-=speed; fit=0; break;
+    case XK_p:
         app.prefs.settings_autoplayGIFs = !app.prefs.settings_autoplayGIFs;
         if (picture.count > 1 && app.anim_play != app.prefs.settings_autoplayGIFs)
             linux_command(CV_PlayPause);
@@ -103,6 +118,8 @@ static bool key(KeySym k)
     case XK_bracketleft:
     case XK_bracketright:
         turn = (turn + (k == XK_bracketleft ? 3 : 1)) & 3;
+        controls.crop_x=controls.crop_y=0;
+        controls.crop_w=oriented_w(); controls.crop_h=oriented_h();
         if (fit)
             reset_view(fit);
         else
@@ -115,14 +132,14 @@ static bool key(KeySym k)
     case XK_equal:
     case XK_plus:
     case XK_KP_Add:
-        magnify(app.prefs.zoom_factor, width * .5, view_center());
+        magnify(app.prefs.zoom_factor, width * .5, height * .5);
         break;
     case XK_minus:
     case XK_KP_Subtract:
-        magnify(1.0 / app.prefs.zoom_factor, width * .5, view_center());
+        magnify(1.0 / app.prefs.zoom_factor, width * .5, height * .5);
         break;
     case XK_space: linux_command(CV_PlayPause); break;
-    case XK_comma: linux_command(CV_FrameBack); break;
+    case XK_comma: if (controls.ctrl) controls.config=!controls.config; else linux_command(CV_FrameBack); break;
     case XK_period: linux_command(CV_FrameForward); break;
     default:
         return true;
@@ -145,7 +162,8 @@ static void path_key(XKeyEvent *event)
         char full[sizeof input_path];
         if (home && path[0] == '~' && path[1] == '/' &&
             snprintf(full,sizeof full,"%s%s",home,path+1) < (int)sizeof full) path = full;
-        path_error = entering_path = !open_path(path);
+        path_error = entering_path = !(saving_path ? export_frame(path) : open_path(path));
+        if (!path_error && saving_path) notice("Image saved successfully");
     }
     else if (sym == XK_BackSpace && n)
     {
@@ -160,53 +178,81 @@ static void path_key(XKeyEvent *event)
     overlay_dirty = true;
 }
 
-static bool linux_ui_action(CvAction a)
+static void pointer_input(XEvent *e)
 {
-    if (cv_common_action(a,&app,&linux_platform,folder.count)) return true;
-    switch (a)
-    {
-    case ActOpen: return key(XK_o);
-    case ActQuit: return false;
-    case ActFit: return key(XK_0);
-    case ActActual: return key(XK_1);
-    case ActWidth: return key(XK_2);
-    case ActHeight: return key(XK_3);
-    case ActSmaller: return key(XK_minus);
-    case ActLarger: return key(XK_plus);
-    case ActLeft: return key(XK_bracketleft);
-    case ActRight: return key(XK_bracketright);
-    default: return true;
+    static int drag, edge_x, edge_y;
+    static double prev_u,prev_v;
+    enum { NoneDrag, Pan, Crop, Paint, Erase, Widget };
+    bool move=e->type==MotionNotify, down=e->type==ButtonPress;
+    int b=move ? 0 : (int)e->xbutton.button;
+    int x=move?e->xmotion.x:e->xbutton.x, y=move?e->xmotion.y:e->xbutton.y;
+    int dx=x-mouse_x, dy=y-mouse_y;
+    mouse_x=x; mouse_y=y;
+    controls.inside=x>=0 && y>=0 && x<width && y<height;
+    overlay_dirty=true;
+    if (!controls.held) drag=NoneDrag;
+    if (entering_path || confirm_delete) return;
+    if (b==8 || b==9) {
+        if (down) linux_command(b==8 ? CV_Previous : CV_Next);
+        return;
     }
-}
-
-static bool ui_pointer(XEvent *event, bool *running)
-{
-    static unsigned captured;
-    bool motion = event->type == MotionNotify;
-    int x = motion ? event->xmotion.x : event->xbutton.x;
-    int y = motion ? event->xmotion.y : event->xbutton.y;
-    int button = motion ? 0 : event->xbutton.button;
-    bool down = event->type == ButtonPress;
-    bool held = motion && (event->xmotion.state & Button1Mask);
-    // A drag belongs to the control or image that received its initial press.
-    if (motion && (event->xmotion.state & (Button1Mask|Button2Mask)) && !captured && !entering_path)
-        return false;
-    bool old = controls.capture;
-    int top = view_top(), bottom = view_bottom();
-    CvInput in = {width,height,x,y,down && button==1,event->type==ButtonRelease && button==1,
-                  held,down ? (button==4)-(button==5) : 0};
-    if (!entering_path)
-        *running = linux_ui_action(cv_ui(&controls,&app,NULL,in,folder.count,zoom,false));
-    if (fit && (view_top()!=top || view_bottom()!=bottom)) reset_view(fit);
-    bool consume = controls.capture || entering_path || captured;
-    if (down && consume && (button==1 || button==2)) captured |= 1u << button;
-    if (!down && !motion && (button==1 || button==2)) captured &= ~(1u << button);
-    if (old || consume) overlay_dirty = true;
-    if (!consume) return false;
-    if (in.press || in.release || held) app.dirty = true;
-    mouse_x = x;
-    mouse_y = y;
-    return true;
+    bool hit=cv_ui_hit(x,y) || controls.config || app.exif_data_visible;
+    if (b==4 || b==5) {
+        if (!down) return;
+        if (hit) controls.wheel=b==4?1:-1;
+        else if (controls.paint || controls.shift)
+            controls.radius=fmin(100,fmax(1,controls.radius+(b==4?1:-1)));
+        else {
+            double z=pow(app.prefs.zoom_factor,1/(1+controls.shift*app.prefs.settings_shiftslowmag));
+            magnify(b==4?z:1/z,x,y);
+        }
+        return;
+    }
+    if (b>3) return;
+    double u,v;
+    bool valid=coordinates(x,y,&u,&v) && picture.pixels && !loading && !controls.new_image;
+    double ix=(x-width*.5-pan_x)/zoom+oriented_w()*.5;
+    double iy=(y-height*.5-pan_y)/zoom+oriented_h()*.5;
+    if (down) {
+        controls.press=b;
+        controls.held|=1<<(b-1);
+        drag=Widget;
+        if (!hit && !(controls.held&2) && !controls.ctrl && !inspect) {
+            if (controls.crop && b==1 && !loading && picture.pixels) {
+                // The Windows crop tool grabs edges and corners within five
+                // screen pixels. A drag anywhere else still pans the image.
+                double dx=ix-controls.crop_x, dy=iy-controls.crop_y;
+                edge_x=fabs(dx)*zoom<5 ? -1 : fabs(dx-controls.crop_w)*zoom<5;
+                edge_y=fabs(dy)*zoom<5 ? -1 : fabs(dy-controls.crop_h)*zoom<5;
+                drag=edge_x || edge_y ? Crop : Pan;
+            }
+            else if (valid && (controls.paint || controls.shift)) drag=b==1 ? Paint : Erase;
+            else if (b==1) drag=Pan;
+        }
+        prev_u=u; prev_v=v;
+    }
+    controls.dragging=drag!=Widget && drag!=NoneDrag;
+    if (move && drag==Pan) {
+        pan_x+=dx; pan_y+=dy; fit=0;
+        app.dirty=true;
+    }
+    if (drag==Crop && controls.crop && !loading && !controls.new_image) {
+        int x1=controls.crop_x+controls.crop_w, y1=controls.crop_y+controls.crop_h;
+        if (edge_x<0) controls.crop_x=fmax(0,fmin(x1-1,round(ix)));
+        if (edge_y<0) controls.crop_y=fmax(0,fmin(y1-1,round(iy)));
+        if (edge_x>0) x1=fmin(oriented_w(),fmax(controls.crop_x+1,round(ix)));
+        if (edge_y>0) y1=fmin(oriented_h(),fmax(controls.crop_y+1,round(iy)));
+        controls.crop_w=x1-controls.crop_x; controls.crop_h=y1-controls.crop_y;
+        app.dirty=true;
+    } else if (valid && (down || move) && (drag==Paint || drag==Erase)) {
+        brush_line(prev_u,prev_v,u,v,drag==Erase);
+        prev_u=u; prev_v=v;
+    }
+    if (!down && !move) {
+        controls.release=b;
+        controls.held &= ~(1<<(b-1));
+        drag=NoneDrag; controls.dragging=false;
+    }
 }
 
 // Accept only local file URIs. Decode escapes after splitting the URI list.
@@ -298,7 +344,7 @@ static void selection(XSelectionEvent *e)
             if (p && open_path(p))
             {
                 entering_path = false;
-                cv_dismiss(&controls);
+                controls.config=false;
                 ok = true;
                 break;
             }
@@ -319,9 +365,6 @@ static bool linux_pump(void)
     {
         XEvent e;
         XNextEvent(display, &e);
-        if (e.type == ButtonRelease) scrubbing = false;
-        if ((e.type == ButtonPress || e.type == ButtonRelease || e.type == MotionNotify) &&
-            ui_pointer(&e,&running)) continue;
         switch (e.type)
         {
         case Expose:
@@ -332,40 +375,39 @@ static bool linux_pump(void)
                 resize(e.xconfigure.width, e.xconfigure.height);
             break;
         case KeyPress:
-            if (entering_path) path_key(&e.xkey);
-            else running = key(XLookupKeysym(&e.xkey, 0));
-            break;
-        case ButtonPress:
-            mouse_x = e.xbutton.x;
-            mouse_y = e.xbutton.y;
-            if (e.xbutton.button == 1 && !loading && gallery_hit(mouse_x, mouse_y) >= 0)
-                select_image(gallery_hit(mouse_x, mouse_y));
-            if (e.xbutton.button == 1 && mouse_y >= height - 12 && picture.count > 1 &&
-                ((!app.anim_play) || app.exif_data_visible) && !loading)
-            {
-                scrubbing = true;
-                scrub(mouse_x);
+        case KeyRelease: {
+            KeySym sym=XLookupKeysym(&e.xkey,0);
+            bool down=e.type==KeyPress;
+            if (sym==XK_Control_L || sym==XK_Control_R) controls.ctrl=down;
+            else if (sym==XK_Shift_L || sym==XK_Shift_R) controls.shift=down;
+            else if (down) {
+                if (entering_path) path_key(&e.xkey);
+                else running=key(sym);
             }
-            if (e.xbutton.button == 4 || e.xbutton.button == 5)
-                magnify(e.xbutton.button == 4 ? app.prefs.zoom_factor : 1.0 / app.prefs.zoom_factor, mouse_x, mouse_y);
-            if (e.xbutton.button == 8 || e.xbutton.button == 9)
-                linux_command(e.xbutton.button == 8 ? CV_Previous : CV_Next);
+            overlay_dirty=true;
+        } break;
+        case FocusOut:
+            controls.ctrl=controls.shift=controls.dragging=false;
+            controls.inside=false;
+            controls.held=0;
+            confirm_delete=false;
+            mouse_x=mouse_y=-1;
+            controls.release=1;
+            overlay_dirty=true;
             break;
-        case MotionNotify:
-            if (scrubbing)
-                scrub(e.xmotion.x);
-            else if (e.xmotion.state & (Button1Mask | Button2Mask))
-            {
-                pan_x += e.xmotion.x - mouse_x;
-                pan_y += e.xmotion.y - mouse_y;
-                fit = 0;
-                app.dirty = true;
-            }
-            mouse_x = e.xmotion.x;
-            mouse_y = e.xmotion.y;
-            if (inspect)
-                overlay_dirty = true;
+        case EnterNotify: case LeaveNotify:
+            controls.inside=e.type==EnterNotify;
+            mouse_x=e.xcrossing.x; mouse_y=e.xcrossing.y;
+            overlay_dirty=true;
             break;
+        case ButtonPress: case ButtonRelease: case MotionNotify:
+            if (e.type==ButtonPress && overlay_dirty && !controls.held)
+                draw();
+            pointer_input(&e);
+            // Do not collapse a press and release into one immediate-mode frame.
+            if (e.type!=MotionNotify) return running;
+            break;
+        case SelectionRequest: offer_clipboard(&e.xselectionrequest); break;
         case ClientMessage:
             if (e.xclient.message_type == atom("WM_PROTOCOLS") &&
                 (Atom)e.xclient.data.l[0] == close_atom)
@@ -394,7 +436,16 @@ static void linux_present(void)
 
 static bool linux_finish(int wait_ms)
 {
-    if (XPending(display)) return true;
+    if (XPending(display) || app.dirty) return true;
+    if (overlay_dirty && (wait_ms<0 || wait_ms>16)) wait_ms=16;
+    uint64_t now=linux_clock_ms();
+    if (controls.alert_until>now && (wait_ms<0 || controls.alert_until-now<(uint64_t)wait_ms))
+        wait_ms=(int)(controls.alert_until-now);
+    else if (controls.alert_until && controls.alert_until<=now) {
+        controls.alert_until=0;
+        overlay_dirty=true;
+        return true;
+    }
     struct pollfd fds[] = {{ConnectionNumber(display), POLLIN, 0}, {jobs.fd, POLLIN, 0}};
     return poll(fds, 2, wait_ms) >= 0 || errno == EINTR;
 }

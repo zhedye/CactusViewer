@@ -31,17 +31,16 @@ webp=(include/webp/{dec/*_dec,demux/*,utils/{bit_reader_utils,color_cache_utils,
 # Keep -Iinclude off this compile: dav1d headers must match the system library.
 "$cc" "${flags[@]}" $(pkg-config --cflags dav1d) -DHEIC_HAVE_DAV1D -DHEIC_NO_SIMD \
     -Wno-type-limits -Wno-array-parameter -c include/heic/heic.c -o "$tmp/heic.o"
-# Keep the existing C++ immediate UI isolated behind the C canvas interface.
-"$cxx" -std=c++14 "${flags[@]:1}" -isystem include -isystem include/ui \
+# Compile the same original widgets and layout as the Windows unity build.
+"$cxx" -std=c++14 "${flags[@]:1}" -Wno-pessimizing-move -c include/easyexif/exif.cpp -o "$tmp/exif.o"
+"$cxx" -std=c++14 "${flags[@]:1}" -isystem include -isystem include/ui -isystem src/viewer \
     -c src/render/opengl.cpp -o "$tmp/ui.o"
 "$cc" "${flags[@]}" -Iinclude -I"$tmp" -Iinclude/webp -ffunction-sections -Wl,--gc-sections \
-    "$entry" src/cJSON.c "$tmp/heic.o" "$tmp/ui.o" "${webp[@]}" "${ldflags[@]}" -lX11 -lGL -lstdc++ -lm $(pkg-config --libs dav1d) -o "$out"
+    "$entry" src/cJSON.c "$tmp/heic.o" "$tmp/ui.o" "$tmp/exif.o" "${webp[@]}" "${ldflags[@]}" -lX11 -lGL -lstdc++ -lm $(pkg-config --libs dav1d) -o "$out"
 if [[ $entry == tests/linux.c ]]; then
     "$cc" "${flags[@]}" tests/viewer.c -o bin/viewer_tests
     bin/viewer_tests
     "$cc" "${flags[@]}" tests/preferences.c -lm -o bin/preferences_tests
     bin/preferences_tests
-    "$cc" "${flags[@]}" -Wno-unused-function tests/ui.c -o bin/ui_tests
-    bin/ui_tests
     "$out"
 fi

@@ -17,26 +17,28 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/eventfd.h>
+#include <sys/wait.h>
+#include <spawn.h>
 #include <unistd.h>
 #include "viewer/viewer.c"
-#include "viewer/ui.c"
+#include "viewer/ui_host.h"
 #include "render/opengl.h"
 #include "viewer/preferences.c"
 #include "viewer/decode.c"
 
 static ViewerState app;
-static CvControls controls;
-static bool entering_path, path_error;
+static UiHost controls;
+static bool entering_path, saving_path, path_error, confirm_delete;
 static char input_path[4096];
 static int turn, width = 1000, height = 720;
-static bool loading, help, inspect, scrubbing;
+static bool loading, help, inspect;
 static double zoom = 1, pan_x, pan_y;
 static int fit = CV_Contain, mouse_x, mouse_y;
 static void reset_view(int mode);
 
 static void linux_defaults(void)
 {
-    app = viewer_defaults(true, false);
+    app = viewer_defaults(true, true);
     app.pause_on_step = true;
     app.prefs.settings_resetzoom = 1;
     app.prefs.settings_resetpos = 2;
@@ -53,7 +55,9 @@ static void linux_defaults(void)
 #include "os/linux_preferences.c"
 #include "os/linux_loader.c"
 #include "os/glx.c"
+#include "viewer/edits.c"
 #include "render/x11.c"
+#include "os/linux_files.c"
 #include "os/linux_x11.c"
 
 int main(int argc, char **argv)
@@ -96,7 +100,8 @@ int main(int argc, char **argv)
     XChangeProperty(display, window, atom("XdndAware"), XA_ATOM, 32, PropModeReplace, (u8 *)&version, 1);
     XSelectInput(display, window,
                  ExposureMask | StructureNotifyMask | KeyPressMask | ButtonPressMask |
-                     ButtonReleaseMask | PointerMotionMask);
+                     ButtonReleaseMask | PointerMotionMask | LeaveWindowMask | EnterWindowMask |
+                     KeyReleaseMask | FocusChangeMask);
     resize(width, height);
     jobs.fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     pthread_t thread;
@@ -120,6 +125,8 @@ int main(int argc, char **argv)
     release(jobs.result);
     close(jobs.fd);
     clear_folder(folder);
+    clear_edits();
+    free(clipboard);
     release(picture);
     XDestroyImage(surface);
     destroy_gl_window();

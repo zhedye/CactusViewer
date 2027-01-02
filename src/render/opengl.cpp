@@ -1,5 +1,9 @@
 // Window-system independent OpenGL backend for the existing immediate UI.
 #include "opengl.h"
+#include <string>
+#include "easyexif/exif.h"
+#include "../viewer/viewer.c"
+#include "../viewer/ui_host.h"
 #if defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
@@ -23,7 +27,8 @@ static v2 viewport_size, pointer_pos;
 static v2 UI_get_client_size() { return viewport_size; }
 static v2 UI_get_mouse() { return pointer_pos; }
 static void UI_release_char_keys() {}
-static void UI_request_frame() {}
+static bool request_frame;
+static void UI_request_frame() { request_frame = true; }
 #include "ui_core.cpp"
 #include "ui_canvas.cpp"
 
@@ -35,6 +40,7 @@ struct GL_UI
     UI_Font *font;
 };
 static GL_UI gpu;
+#include <gl_controls.cpp>
 
 static const char *vs = R"glsl(#version 330 core
 layout(location=0) in vec4 dst;
@@ -126,6 +132,14 @@ static bool update_image(UI_Context *, int i, int x, int y, int w, int h, const 
 
 static void submit_ui(UI_Context *ctx)
 {
+    for (auto &v : ctx->vertices) {
+        if ((v.flags & UI_Vertex_Flags_thumb) && v.misc >= 0) {
+            v.texture_id = UI_THUMB_ATLAS;
+            v.src_p0 = v2((v.misc%8)*THUMBS_DIM,(v.misc/8)*THUMBS_DIM);
+            v.src_p1 = v.src_p0 + v2(THUMBS_DIM);
+            for (auto &c : v.colors) c = v4(1);
+        }
+    }
     glViewport(0, 0, gpu.width, gpu.height);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
@@ -150,6 +164,7 @@ static void release_ui(UI_Context *)
 
 void cv_gl_shutdown()
 {
+    if (G) { G->check_mouse_hashes.clear(); delete G; G = nullptr; }
     if (gpu.ctx) UI_shutdown(gpu.ctx);
     gpu = {};
 }
@@ -206,7 +221,8 @@ bool cv_gl_init(const char *const *fonts)
                                    sizeof(UI_Vertex), (void *)offsets[i]);
         glVertexAttribDivisor(i, 1);
     }
-    int sizes[] = {12,13,14,16,20};
+    create_image(gpu.ctx, UI_THUMB_ATLAS, nullptr, 8*THUMBS_DIM, 8*THUMBS_DIM);
+    int sizes[] = {7,8,9,10,11,12,13,14,15,16,17,20};
     for (; *fonts && !gpu.font; ++fonts)
         gpu.font = UI_load_font_file(gpu.ctx, *fonts, 32, 255, sizes, ARRAY_SIZE(sizes));
     if (!gpu.font || glGetError() != GL_NO_ERROR) {
@@ -217,11 +233,19 @@ bool cv_gl_init(const char *const *fonts)
     return true;
 }
 
+void cv_gl_tile(int slot, const void *pixels)
+{
+    bind_image(UI_THUMB_ATLAS);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, slot%8*THUMBS_DIM, slot/8*THUMBS_DIM,
+                    THUMBS_DIM, THUMBS_DIM, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
+}
+
 CvCanvas cv_gl_begin(int w, int h, int mx, int my, const void *xrgb, int pitch)
 {
     viewport_size = v2(w,h);
     pointer_pos = v2(mx,my);
-    UI_begin_frame(gpu.ctx, 0);
+    request_frame = false;
+    UI_begin_frame(gpu.ctx, 16);
     bind_image(UI_MAX_TEXTURES);
     if (w != gpu.width || h != gpu.height) {
         gpu.width = w; gpu.height = h;
@@ -244,5 +268,6 @@ CvCanvas cv_gl_begin(int w, int h, int mx, int my, const void *xrgb, int pitch)
 void cv_gl_end()
 {
     UI_end_frame(gpu.ctx);
+    gl_histogram();
     UI_render(gpu.ctx);
 }
